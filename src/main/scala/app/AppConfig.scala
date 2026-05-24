@@ -69,26 +69,45 @@ object AppConfig {
       appEnv = appEnv,
       baseUrl = values.getOrElse("APP_BASE_URL", "http://localhost:8080"),
       port = port,
-      selfRegistrationEnabled =
-        values.get("SELF_REGISTRATION_ENABLED").forall(_.toBooleanOption.getOrElse(false)),
+      selfRegistrationEnabled = selfRegistrationEnabled(values),
       jwtSecret = jwtSecret,
       apiKeyPepper = apiKeyPepper,
       databaseUrl = databaseUrl,
       redisUrl = redisUrl,
-      solver =
-        SolverConfig(solverTimeout, replanTimeout, maxSolverJobs, replayMaxDays, highCostThreshold),
-      notificationHub = NotificationHubConfig(
-        enabled = notificationEnabled,
-        url = values.getOrElse("NOTIFICATION_HUB_URL", "http://localhost:3847"),
-        apiKey = values.get("NOTIFICATION_HUB_API_KEY").filter(_.nonEmpty)
+      solver = SolverConfig(
+        solverTimeout,
+        replanTimeout,
+        maxSolverJobs,
+        replayMaxDays,
+        highCostThreshold
       ),
-      workflowEngine = WorkflowEngineConfig(
-        enabled = workflowEnabled,
-        url = values.getOrElse("WORKFLOW_ENGINE_URL", "https://workflows.kingsleyonoh.com"),
-        apiKey = values.get("WORKFLOW_ENGINE_API_KEY").filter(_.nonEmpty),
-        overtimeApprovalWorkflowId =
-          values.get("WORKFLOW_OVERTIME_APPROVAL_WORKFLOW_ID").filter(_.nonEmpty)
-      )
+      notificationHub = notificationHubConfig(values, notificationEnabled),
+      workflowEngine = workflowEngineConfig(values, workflowEnabled)
+    )
+
+  private def selfRegistrationEnabled(values: Map[String, String]): Boolean =
+    values.get("SELF_REGISTRATION_ENABLED").forall(_.toBooleanOption.getOrElse(false))
+
+  private def notificationHubConfig(
+      values: Map[String, String],
+      enabled: Boolean
+  ): NotificationHubConfig =
+    NotificationHubConfig(
+      enabled = enabled,
+      url = values.getOrElse("NOTIFICATION_HUB_URL", "http://localhost:3847"),
+      apiKey = values.get("NOTIFICATION_HUB_API_KEY").filter(_.nonEmpty)
+    )
+
+  private def workflowEngineConfig(
+      values: Map[String, String],
+      enabled: Boolean
+  ): WorkflowEngineConfig =
+    WorkflowEngineConfig(
+      enabled = enabled,
+      url = values.getOrElse("WORKFLOW_ENGINE_URL", "https://workflows.kingsleyonoh.com"),
+      apiKey = values.get("WORKFLOW_ENGINE_API_KEY").filter(_.nonEmpty),
+      overtimeApprovalWorkflowId =
+        values.get("WORKFLOW_OVERTIME_APPROVAL_WORKFLOW_ID").filter(_.nonEmpty)
     )
 
   private def dotenvValues(path: Path): Either[String, Map[String, String]] =

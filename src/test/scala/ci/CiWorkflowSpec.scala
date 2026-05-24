@@ -66,5 +66,26 @@ class CiWorkflowSpec extends AnyWordSpec with Matchers {
       )
       secretShapedPostgresUrl.matcher(productionCompose).find().shouldBe(false)
     }
+
+    "keep phase close-out audit rows after all work items in that phase" in {
+      val progress = Files.readString(Path.of("docs/progress.md"), StandardCharsets.UTF_8)
+      val phaseBlocks = progress
+        .split("(?m)(?=^## Phase )")
+        .filter(_.startsWith("## Phase "))
+
+      phaseBlocks.foreach { block =>
+        val lines = block.linesIterator.toVector
+        val closeOutIndex =
+          lines.indexWhere(line => line.matches("^- \\[.\\] \\[AUDIT\\] Phase \\d+ close-out:.*"))
+
+        if (closeOutIndex >= 0) {
+          val followingWorkItem = lines.drop(closeOutIndex + 1).find(_.startsWith("- ["))
+          withClue(s"Phase close-out row must be last in its phase block: ${lines.head}") {
+            followingWorkItem.shouldBe(None)
+            ()
+          }
+        }
+      }
+    }
   }
 }
