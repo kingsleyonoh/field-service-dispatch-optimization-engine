@@ -119,6 +119,15 @@ class CiWorkflowSpec extends AnyWordSpec with Matchers {
       phaseOne.indexOf(supportTitle).should(be < phaseOne.indexOf("[AUDIT] Phase 1 close-out"))
     }
 
+    "suppress Docker client debug headers in test logs" in {
+      val logback =
+        Files.readString(Path.of("src/test/resources/logback-test.xml"), StandardCharsets.UTF_8)
+
+      logback.should(include("com.github.dockerjava"))
+      logback.should(include("org.testcontainers"))
+      logback.should(include("level=\"WARN\""))
+    }
+
     "document PRD-declared CSV import schemas for every Phase 1 import kind" in {
       val importFormats =
         Files.readString(Path.of("docs/import_formats.md"), StandardCharsets.UTF_8)

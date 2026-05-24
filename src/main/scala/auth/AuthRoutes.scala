@@ -118,7 +118,8 @@ class AuthRoutes(config: AppConfig, db: Connection) {
         candidate.tenantId,
         candidate.userId,
         candidate.role,
-        config.jwtSecret
+        config.jwtSecret,
+        ttlSeconds = config.jwtTtlSeconds.toLong
       )
       jsonResponse(StatusCodes.OK.intValue, JsonValue.obj("token" -> JsonValue.JsString(token)))
     }

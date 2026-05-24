@@ -2,6 +2,7 @@ package auth
 
 import java.nio.charset.StandardCharsets
 import java.security.{MessageDigest, SecureRandom}
+import java.time.Instant
 import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
@@ -41,15 +42,28 @@ object Security {
       case _ => false
     }
 
-  def issueJwt(tenantId: String, userId: String, role: TenantRole, secret: String): String = {
+  def issueJwt(
+      tenantId: String,
+      userId: String,
+      role: TenantRole,
+      secret: String,
+      issuedAt: Instant = Instant.now(),
+      ttlSeconds: Long = 3600
+  ): String = {
     val header = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}"
+    val iat = issuedAt.getEpochSecond
+    val exp = issuedAt.plusSeconds(ttlSeconds).getEpochSecond
     val payload =
-      s"{\"tenant_id\":\"$tenantId\",\"user_id\":\"$userId\",\"role\":\"${role.wireValue}\"}"
+      s"{\"tenant_id\":\"$tenantId\",\"user_id\":\"$userId\",\"role\":\"${role.wireValue}\",\"iat\":$iat,\"exp\":$exp}"
     val unsigned = s"${base64(header)}.${base64(payload)}"
     s"$unsigned.${hmac(unsigned, secret)}"
   }
 
-  def verifyJwt(token: String, secret: String): Option[JwtClaims] =
+  def verifyJwt(
+      token: String,
+      secret: String,
+      now: Instant = Instant.now()
+  ): Option[JwtClaims] =
     token.split("\\.").toList match {
       case header :: payload :: signature :: Nil =>
         val unsigned = s"$header.$payload"
@@ -65,7 +79,9 @@ object Security {
             tenantId <- SimpleJson.field(json, "tenant_id")
             userId <- SimpleJson.field(json, "user_id")
             role <- SimpleJson.field(json, "role").flatMap(TenantRole.fromString)
-          } yield JwtClaims(tenantId, userId, role)
+            issuedAt <- SimpleJson.longField(json, "iat")
+            expiresAt <- SimpleJson.longField(json, "exp") if now.getEpochSecond < expiresAt
+          } yield JwtClaims(tenantId, userId, role, issuedAt, expiresAt)
         }
       case _ => None
     }
@@ -93,7 +109,13 @@ object Security {
   }
 }
 
-final case class JwtClaims(tenantId: String, userId: String, role: TenantRole)
+final case class JwtClaims(
+    tenantId: String,
+    userId: String,
+    role: TenantRole,
+    issuedAtEpochSeconds: Long,
+    expiresAtEpochSeconds: Long
+)
 
 object SimpleJson {
   def field(body: String, key: String): Option[String] = {
@@ -101,6 +123,11 @@ object SimpleJson {
       key
     ) + "\\\"\\s*:\\s*\\\"((?:[^\\\"\\\\]|\\\\.)*)\\\"").r
     pattern.findFirstMatchIn(body).map(m => unescape(m.group(1)))
+  }
+
+  def longField(body: String, key: String): Option[Long] = {
+    val pattern = ("\\\"" + java.util.regex.Pattern.quote(key) + "\\\"\\s*:\\s*(-?\\d+)").r
+    pattern.findFirstMatchIn(body).flatMap(m => m.group(1).toLongOption)
   }
 
   private def unescape(value: String): String =

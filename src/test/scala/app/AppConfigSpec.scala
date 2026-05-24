@@ -30,6 +30,40 @@ class AppConfigSpec extends AnyWordSpec with Matchers {
       config.solver.timeoutSeconds.shouldBe(90)
       config.imports.maxRows.shouldBe(50000)
       config.imports.maxBodyBytes.shouldBe(5242880)
+      config.jwtTtlSeconds.shouldBe(3600)
+    }
+
+    "load configured JWT expiry" in {
+      val config = AppConfig
+        .fromMap(
+          Map(
+            "APP_ENV" -> "test",
+            "JWT_SECRET" -> "test-jwt-secret",
+            "API_KEY_PEPPER" -> "test-api-pepper",
+            "DATABASE_URL" -> "jdbc:postgresql://localhost:55432/field_dispatch?user=field_dispatch&password=field_dispatch",
+            "REDIS_URL" -> "redis://localhost:6379",
+            "JWT_TTL_SECONDS" -> "900"
+          )
+        )
+        .toOption
+        .get
+
+      config.jwtTtlSeconds.shouldBe(900)
+    }
+
+    "reject non-positive JWT expiry" in {
+      val invalid = AppConfig.fromMap(
+        Map(
+          "APP_ENV" -> "test",
+          "JWT_SECRET" -> "test-jwt-secret",
+          "API_KEY_PEPPER" -> "test-api-pepper",
+          "DATABASE_URL" -> "jdbc:postgresql://localhost:55432/field_dispatch?user=field_dispatch&password=field_dispatch",
+          "REDIS_URL" -> "redis://localhost:6379",
+          "JWT_TTL_SECONDS" -> "0"
+        )
+      )
+
+      invalid.left.toOption.get.should(include("JWT_TTL_SECONDS must be positive"))
     }
 
     "load configured import safety limits" in {

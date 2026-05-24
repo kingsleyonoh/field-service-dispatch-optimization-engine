@@ -24,6 +24,7 @@ final case class AppConfig(
     port: Int,
     selfRegistrationEnabled: Boolean,
     jwtSecret: String,
+    jwtTtlSeconds: Int,
     apiKeyPepper: String,
     databaseUrl: String,
     redisUrl: String,
@@ -61,6 +62,7 @@ object AppConfig {
       runtime <- parsedRuntime(values)
       appEnv = values.getOrElse("APP_ENV", "development")
       jwtSecret <- required(values, "JWT_SECRET")
+      jwtTtlSeconds <- positiveInt(values, "JWT_TTL_SECONDS", 3600)
       apiKeyPepper <- required(values, "API_KEY_PEPPER")
       _ <- secureSecret(appEnv, "JWT_SECRET", jwtSecret)
       _ <- secureSecret(appEnv, "API_KEY_PEPPER", apiKeyPepper)
@@ -79,6 +81,7 @@ object AppConfig {
       port = runtime.port,
       selfRegistrationEnabled = selfRegistrationEnabled(values),
       jwtSecret = jwtSecret,
+      jwtTtlSeconds = jwtTtlSeconds,
       apiKeyPepper = apiKeyPepper,
       databaseUrl = databaseUrl,
       redisUrl = redisUrl,
