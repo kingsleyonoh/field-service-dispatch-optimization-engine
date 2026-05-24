@@ -28,6 +28,28 @@ class AppConfigSpec extends AnyWordSpec with Matchers {
       config.notificationHub.enabled.shouldBe(false)
       config.workflowEngine.enabled.shouldBe(false)
       config.solver.timeoutSeconds.shouldBe(90)
+      config.imports.maxRows.shouldBe(50000)
+      config.imports.maxBodyBytes.shouldBe(5242880)
+    }
+
+    "load configured import safety limits" in {
+      val config = AppConfig
+        .fromMap(
+          Map(
+            "APP_ENV" -> "test",
+            "JWT_SECRET" -> "test-jwt-secret",
+            "API_KEY_PEPPER" -> "test-api-pepper",
+            "DATABASE_URL" -> "jdbc:postgresql://localhost:55432/field_dispatch?user=field_dispatch&password=field_dispatch",
+            "REDIS_URL" -> "redis://localhost:6379",
+            "MAX_IMPORT_ROWS" -> "25",
+            "MAX_IMPORT_BODY_BYTES" -> "4096"
+          )
+        )
+        .toOption
+        .get
+
+      config.imports.maxRows.shouldBe(25)
+      config.imports.maxBodyBytes.shouldBe(4096)
     }
 
     "reject invalid port values before server startup" in {

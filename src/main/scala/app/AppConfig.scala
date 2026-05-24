@@ -14,6 +14,7 @@ final case class SolverConfig(
     highCostReplanThreshold: BigDecimal
 )
 final case class NotificationHubConfig(enabled: Boolean, url: String, apiKey: Option[String])
+final case class ImportConfig(maxRows: Int, maxBodyBytes: Int)
 final case class WorkflowEngineConfig(
     enabled: Boolean,
     url: String,
@@ -31,6 +32,7 @@ final case class AppConfig(
     databaseUrl: String,
     redisUrl: String,
     solver: SolverConfig,
+    imports: ImportConfig,
     notificationHub: NotificationHubConfig,
     workflowEngine: WorkflowEngineConfig
 )
@@ -55,6 +57,8 @@ object AppConfig {
       replanTimeout <- int(values, "REPLAN_TIMEOUT_SECONDS", 30)
       maxSolverJobs <- int(values, "MAX_SOLVER_JOBS", 500)
       replayMaxDays <- int(values, "REPLAY_MAX_DAYS", 31)
+      maxImportRows <- positiveInt(values, "MAX_IMPORT_ROWS", 50000)
+      maxImportBodyBytes <- positiveInt(values, "MAX_IMPORT_BODY_BYTES", 5242880)
       highCostThreshold <- decimal(values, "HIGH_COST_REPLAN_THRESHOLD", BigDecimal("100.00"))
       appEnv = values.getOrElse("APP_ENV", "development")
       jwtSecret <- required(values, "JWT_SECRET")
@@ -83,6 +87,7 @@ object AppConfig {
         replayMaxDays,
         highCostThreshold
       ),
+      imports = ImportConfig(maxImportRows, maxImportBodyBytes),
       notificationHub = notificationHubConfig(values, notificationEnabled),
       workflowEngine = workflowEngineConfig(values, workflowEnabled)
     )
@@ -185,6 +190,15 @@ object AppConfig {
       .filter(_.nonEmpty)
       .map(_.toIntOption.toRight(s"$key must be an integer"))
       .getOrElse(Right(default))
+
+  private def positiveInt(
+      values: Map[String, String],
+      key: String,
+      default: Int
+  ): Either[String, Int] =
+    int(values, key, default).flatMap { value =>
+      if (value > 0) Right(value) else Left(s"$key must be positive")
+    }
 
   private def decimal(
       values: Map[String, String],

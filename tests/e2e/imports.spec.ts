@@ -50,6 +50,18 @@ test('CSV import endpoints upsert tenant-scoped planning data through the real s
   });
   expect(jobs.status()).toBe(201);
   await expect(jobs.json()).resolves.toMatchObject({ kind: 'jobs', status: 'completed', success_count: 1 });
+
+  const travel = await request.post('/api/imports/travel_matrix', {
+    headers,
+    data: 'origin_key,destination_key,travel_minutes,distance_km,source,observed_at\nTECH-E2E,JOB-E2E,19,5.25,csv,2026-05-24T09:00:00Z\n',
+  });
+  expect(travel.status()).toBe(201);
+  const travelBody = await travel.json();
+  expect(travelBody).toMatchObject({ kind: 'travel_matrix', status: 'completed', success_count: 1 });
+
+  const report = await request.get(`/api/imports/${travelBody.batch_id}`, { headers: { 'X-API-Key': apiKey } });
+  expect(report.status()).toBe(200);
+  await expect(report.json()).resolves.toMatchObject({ batch_id: travelBody.batch_id, kind: 'travel_matrix', row_count: 1 });
 });
 
 test('CSV import endpoints reject missing auth and preserve row-level validation errors', async ({ request }) => {
@@ -70,4 +82,28 @@ test('CSV import endpoints reject missing auth and preserve row-level validation
   expect(body).toContain('completed_with_errors');
   expect(body).toContain('lat must be between -90 and 90');
   expect(body).toContain('duration_minutes must be positive');
+
+  const skills = await request.post('/api/imports/skills', {
+    headers: { 'X-API-Key': apiKey, 'Content-Type': 'text/csv' },
+    data: 'code,name\nelectrical,Electrical\n',
+  });
+  expect(skills.status()).toBe(201);
+  const installMissingCrew = await request.post('/api/imports/jobs', {
+    headers: { 'X-API-Key': apiKey, 'Content-Type': 'text/csv' },
+    data: 'external_ref,job_type,priority,status,lat,lng,duration_minutes,sla_due_at,required_skills\nJOB-INSTALL-E2E,install,high,ready,51.510000,-0.110000,90,2026-05-25T10:00:00Z,electrical\n',
+  });
+  expect(installMissingCrew.status()).toBe(201);
+  const installText = await installMissingCrew.text();
+  expect(installText).toContain('completed_with_errors');
+  expect(installText).toContain('install requires two_person');
+
+  const travelInvalid = await request.post('/api/imports/travel_matrix', {
+    headers: { 'X-API-Key': apiKey, 'Content-Type': 'text/csv' },
+    data: 'origin_key,destination_key,travel_minutes,distance_km,source,observed_at\nTECH-E2E,,0,-1,bad_source,not-a-time\n',
+  });
+  expect(travelInvalid.status()).toBe(201);
+  const invalidTravelText = await travelInvalid.text();
+  expect(invalidTravelText).toContain('completed_with_errors');
+  expect(invalidTravelText).toContain('missing destination_key');
+  expect(invalidTravelText).toContain('travel_minutes must be positive');
 });

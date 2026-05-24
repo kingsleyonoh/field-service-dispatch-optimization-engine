@@ -46,6 +46,7 @@ object CsvImportService {
     "unscheduled",
     "failed"
   )
+  private val validTravelSources = Set("csv", "fallback_haversine", "manual")
 
   def importCsv(
       db: Connection,
@@ -61,12 +62,19 @@ object CsvImportService {
     var success = 0
     var failedRows = 0
 
+    val duplicateRows = duplicateRowErrors(kind, parsed.rows)
     parsed.rows.foreach { row =>
-      validateAndUpsert(db, tenantId, kind, row) match {
-        case Right(()) => success += 1
-        case Left(rowErrors) =>
+      duplicateRows.get(row.line) match {
+        case Some(rowErrors) =>
           failedRows += 1
           errors ++= rowErrors.map(error => s"line ${row.line}: $error")
+        case None =>
+          validateAndUpsert(db, tenantId, kind, row) match {
+            case Right(()) => success += 1
+            case Left(rowErrors) =>
+              failedRows += 1
+              errors ++= rowErrors.map(error => s"line ${row.line}: $error")
+          }
       }
     }
 
@@ -105,7 +113,9 @@ object CsvImportService {
         validateTechnicianSkill(db, tenantId, row).flatMap(_ =>
           upsertTechnicianSkill(db, tenantId, row)
         )
-      case "jobs"      => validateJob(db, tenantId, row).flatMap(_ => upsertJob(db, tenantId, row))
+      case "jobs" => validateJob(db, tenantId, row).flatMap(_ => upsertJob(db, tenantId, row))
+      case "travel_matrix" =>
+        validateTravelMatrix(row).flatMap(_ => upsertTravelMatrix(db, tenantId, row))
       case unsupported => Left(Vector(s"unsupported import kind $unsupported"))
     }
 
@@ -164,9 +174,20 @@ object CsvImportService {
       intPositiveErrors(row, "duration_minutes", optional = false) ++
       enumErrors(row, "job_type", validJobTypes) ++ enumErrors(row, "priority", validPriorities) ++
       enumErrors(row, "status", validJobStatuses) ++ instantErrors(row, "sla_due_at") ++
+      jobCapabilityErrors(row.value("job_type"), skills.toSet) ++
       skills
         .filterNot(code => existsBy(db, tenantId, "skills", "code", code))
         .map(code => s"unknown skill $code")
+    errorsToEither(errors)
+  }
+
+  private def validateTravelMatrix(row: CsvRow): Either[Vector[String], Unit] = {
+    val errors =
+      requireFieldErrors(row, "origin_key", "destination_key", "travel_minutes", "source") ++
+        intPositiveErrors(row, "travel_minutes", optional = false) ++
+        decimalNonNegativeErrors(row, "distance_km") ++
+        enumErrors(row, "source", validTravelSources) ++
+        instantErrorsOptional(row, "observed_at")
     errorsToEither(errors)
   }
 
@@ -260,6 +281,30 @@ object CsvImportService {
     )
   }
 
+  private def upsertTravelMatrix(
+      db: Connection,
+      tenantId: UUID,
+      row: CsvRow
+  ): Either[Vector[String], Unit] =
+    execute(
+      db,
+      """insert into travel_matrix_entries (id, tenant_id, origin_key, destination_key, travel_minutes, distance_km, source, observed_at)
+        |values (?, ?, ?, ?, ?, ?, ?, ?)
+        |on conflict (tenant_id, origin_key, destination_key) do update set travel_minutes = excluded.travel_minutes,
+        |distance_km = excluded.distance_km, source = excluded.source, observed_at = excluded.observed_at, updated_at = now()""".stripMargin,
+      UUID.randomUUID(),
+      tenantId,
+      row.required("origin_key"),
+      row.required("destination_key"),
+      row.required("travel_minutes").toInt,
+      row.value("distance_km").map(value => BigDecimal(value).bigDecimal).orNull,
+      row.required("source"),
+      row
+        .value("observed_at")
+        .map(value => Timestamp.from(Instant.parse(value)))
+        .getOrElse(Timestamp.from(Instant.now()))
+    )
+
   private def insertBatch(
       db: Connection,
       batchId: UUID,
@@ -323,12 +368,37 @@ object CsvImportService {
       case Some(_)                                    => Vector(s"$field must be positive")
     }
 
+  private def decimalNonNegativeErrors(row: CsvRow, field: String): Vector[String] =
+    row.value(field).toVector.flatMap { raw =>
+      Try(BigDecimal(raw)).toOption match {
+        case Some(value) if value >= 0 => Vector.empty
+        case Some(_)                   => Vector(s"$field must be non-negative")
+        case None                      => Vector(s"$field must be a decimal")
+      }
+    }
+
   private def instantErrors(row: CsvRow, field: String): Vector[String] =
     row
       .value(field)
       .toVector
       .filter(raw => Try(Instant.parse(raw)).isFailure)
       .map(_ => s"$field must be ISO-8601 instant")
+
+  private def instantErrorsOptional(row: CsvRow, field: String): Vector[String] =
+    instantErrors(row, field)
+
+  private def jobCapabilityErrors(jobType: Option[String], skills: Set[String]): Vector[String] =
+    jobType.toVector.flatMap {
+      case "emergency_callout" if !skills("emergency_response") =>
+        Vector("emergency_callout requires emergency_response")
+      case "install" if !skills("two_person") =>
+        Vector("install requires two_person")
+      case other if other != "emergency_callout" && skills("emergency_response") =>
+        Vector(s"$other cannot require emergency_response")
+      case other if other != "install" && skills("two_person") =>
+        Vector(s"$other cannot require two_person")
+      case _ => Vector.empty
+    }
 
   private def enumErrors(row: CsvRow, field: String, valid: Set[String]): Vector[String] =
     row.value(field).toVector.filterNot(valid).map(value => s"$field has invalid value $value")
@@ -379,8 +449,46 @@ object CsvImportService {
     finally statement.close()
   }
 
+  private def duplicateRowErrors(kind: String, rows: Vector[CsvRow]): Map[Int, Vector[String]] = {
+    val seen = scala.collection.mutable.Set.empty[String]
+    rows.flatMap { row =>
+      duplicateKey(kind, row).flatMap { case (field, value) =>
+        val key = s"$field:$value"
+        if (seen(key)) Some(row.line -> Vector(s"duplicate $field $value in import file"))
+        else {
+          seen += key
+          None
+        }
+      }
+    }.toMap
+  }
+
+  private def duplicateKey(kind: String, row: CsvRow): Option[(String, String)] =
+    kind match {
+      case "skills"      => row.value("code").map("code" -> _)
+      case "technicians" => row.value("external_ref").map("external_ref" -> _)
+      case "jobs"        => row.value("external_ref").map("external_ref" -> _)
+      case "travel_matrix" =>
+        for {
+          origin <- row.value("origin_key")
+          destination <- row.value("destination_key")
+        } yield "route" -> s"$origin->$destination"
+      case _ => None
+    }
+
   private def splitSkills(raw: String): Vector[String] =
     raw.split("\\|").toVector.map(_.trim).filter(_.nonEmpty)
+
+  def errorReportJson(rawJson: String): JsonValue.JsArray = {
+    val values = "\"((?:\\\\.|[^\"])*)\"".r
+      .findAllMatchIn(Option(rawJson).getOrElse("[]"))
+      .map(matchResult => unescapeJson(matchResult.group(1)))
+      .toVector
+    JsonValue.JsArray(values.map(JsonValue.JsString.apply))
+  }
+
+  private def unescapeJson(value: String): String =
+    value.replace("\\\"", "\"").replace("\\\\", "\\")
 
   private def escapeJson(value: String): String =
     value.replace("\\", "\\\\").replace("\"", "\\\"")

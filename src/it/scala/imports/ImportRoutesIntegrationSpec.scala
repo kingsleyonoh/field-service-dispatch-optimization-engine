@@ -113,8 +113,53 @@ class ImportRoutesIntegrationSpec
         countRows("skills") shouldBe 3
         countRows("technicians") shouldBe 1
         countRows("technician_skills") shouldBe 2
+        postCsv(
+          routes,
+          "/api/imports/travel_matrix",
+          "origin_key,destination_key,travel_minutes,distance_km,source,observed_at\nTECH-1,JOB-1,22,7.50,csv,2026-05-24T09:00:00Z\n"
+        ) { body =>
+          status shouldBe StatusCodes.Created
+          body should include("\"kind\":\"travel_matrix\"")
+          body should include("\"success_count\":1")
+        }
+
+        countRows("skills") shouldBe 3
+        countRows("technicians") shouldBe 1
+        countRows("technician_skills") shouldBe 2
         countRows("jobs") shouldBe 1
+        countRows("travel_matrix_entries") shouldBe 1
         otherTenantRowCount("jobs") shouldBe 0
+        otherTenantRowCount("travel_matrix_entries") shouldBe 0
+    }
+
+    "return tenant-scoped import status reports by id" in withRoutes { routes =>
+      val batchId = postCsvReturningBatchId(
+        routes,
+        "/api/imports/travel_matrix",
+        "origin_key,destination_key,travel_minutes,distance_km,source,observed_at\nTECH-STATUS,JOB-STATUS,18,4.25,csv,2026-05-24T09:00:00Z\n"
+      ) { body =>
+        status shouldBe StatusCodes.Created
+        body should include("\"kind\":\"travel_matrix\"")
+      }
+
+      Get(s"/api/imports/$batchId").withHeaders(authHeader.get) ~> routes.routes ~> check {
+        status shouldBe StatusCodes.OK
+        val body = responseAs[String]
+        body should include(s"\"batch_id\":\"$batchId\"")
+        body should include("\"kind\":\"travel_matrix\"")
+        body should include("\"status\":\"completed\"")
+        body should include("\"row_count\":1")
+      }
+
+      val otherTenantToken = insertUserAndJwtForTenant(otherTenantId.get, "dispatcher")
+      Get(s"/api/imports/$batchId").withHeaders(
+        akka.http.scaladsl.model.headers.Authorization(
+          akka.http.scaladsl.model.headers.OAuth2BearerToken(otherTenantToken)
+        )
+      ) ~> routes.routes ~> check {
+        status shouldBe StatusCodes.NotFound
+        responseAs[String] should include("IMPORT_NOT_FOUND")
+      }
     }
 
     "store row-level errors without importing bad rows or cross-tenant skill mappings" in withRoutes {
@@ -132,8 +177,23 @@ class ImportRoutesIntegrationSpec
           body should include("duration_minutes must be positive")
           body should include("sla_due_at must be ISO-8601 instant")
           body should include("unknown skill unknown_skill")
+          body should include("emergency_callout requires emergency_response")
         }
         countRowsByRef("jobs", "JOB-BAD") shouldBe 0
+
+        postCsv(routes, "/api/imports/skills", "code,name\nelectrical,Electrical\n") { _ =>
+          status shouldBe StatusCodes.Created
+        }
+        postCsv(
+          routes,
+          "/api/imports/jobs",
+          "external_ref,job_type,priority,status,lat,lng,duration_minutes,sla_due_at,required_skills\nJOB-INSTALL-MISSING-CREW,install,high,ready,51.510000,-0.110000,90,2026-05-25T10:00:00Z,electrical\n"
+        ) { body =>
+          status shouldBe StatusCodes.Created
+          body should include("\"status\":\"completed_with_errors\"")
+          body should include("install requires two_person")
+        }
+        countRowsByRef("jobs", "JOB-INSTALL-MISSING-CREW") shouldBe 0
 
         postCsv(
           routes,
@@ -144,6 +204,59 @@ class ImportRoutesIntegrationSpec
           body should include("\"status\":\"completed_with_errors\"")
           body should include("unknown technician TECH-OTHER")
         }
+
+        postCsv(
+          routes,
+          "/api/imports/travel_matrix",
+          "origin_key,destination_key,travel_minutes,distance_km,source,observed_at\nTECH-1,,0,-1.0,bad_source,not-a-time\n"
+        ) { body =>
+          status shouldBe StatusCodes.Created
+          body should include("\"status\":\"completed_with_errors\"")
+          body should include("missing destination_key")
+          body should include("travel_minutes must be positive")
+          body should include("distance_km must be non-negative")
+          body should include("source has invalid value bad_source")
+          body should include("observed_at must be ISO-8601 instant")
+        }
+    }
+
+    "reports duplicate references within a file without writing duplicate rows" in withRoutes {
+      routes =>
+        postCsv(
+          routes,
+          "/api/imports/jobs",
+          "external_ref,job_type,priority,status,lat,lng,duration_minutes,sla_due_at,required_skills\nJOB-DUP,repair,high,ready,51.510000,-0.110000,60,2026-05-25T10:00:00Z,electrical\nJOB-DUP,repair,high,ready,51.520000,-0.120000,45,2026-05-25T11:00:00Z,electrical\n"
+        ) { body =>
+          status shouldBe StatusCodes.Created
+          body should include("\"status\":\"completed_with_errors\"")
+          body should include("line 3: duplicate external_ref JOB-DUP in import file")
+        }
+        countRowsByRef("jobs", "JOB-DUP") shouldBe 1
+    }
+
+    "reject import bodies and CSV files above configured safety limits" in withRoutes { _ =>
+      val rowLimitedRoutes =
+        ImportRoutes(configWithImportLimits(maxRows = 1, maxBodyBytes = 4096), connection.get)
+      postCsv(
+        rowLimitedRoutes,
+        "/api/imports/skills",
+        "code,name\nlimit_one,Limit One\nlimit_two,Limit Two\n"
+      ) { body =>
+        status shouldBe StatusCodes.ContentTooLarge
+        body should include("IMPORT_TOO_MANY_ROWS")
+        body should include("maximum import rows is 1")
+      }
+      countRowsByCode("skills", "limit_two") shouldBe 0
+
+      val bodyLimitedRoutes =
+        ImportRoutes(configWithImportLimits(maxRows = 50, maxBodyBytes = 32), connection.get)
+      Post(
+        "/api/imports/skills",
+        HttpEntity(ContentTypes.`text/csv(UTF-8)`, "code,name\noversized,Oversized Body\n")
+      ).withHeaders(authHeader.get) ~> bodyLimitedRoutes.routes ~> check {
+        status shouldBe StatusCodes.ContentTooLarge
+      }
+      countRowsByCode("skills", "oversized") shouldBe 0
     }
 
     "reject unauthenticated imports and role-disallowed skills import" in withRoutes { routes =>
@@ -183,6 +296,35 @@ class ImportRoutesIntegrationSpec
     Post(path, HttpEntity(ContentTypes.`text/csv(UTF-8)`, csv)).withHeaders(authHeader.get) ~>
       routes.routes ~> check(assertion(responseAs[String]))
 
+  private def postCsvReturningBatchId(routes: ImportRoutes, path: String, csv: String)(
+      assertion: String => Unit
+  ): String = {
+    var responseBody = ""
+    Post(path, HttpEntity(ContentTypes.`text/csv(UTF-8)`, csv)).withHeaders(authHeader.get) ~>
+      routes.routes ~> check {
+        responseBody = responseAs[String]
+        assertion(responseBody)
+      }
+    "\"batch_id\":\"([0-9a-f-]+)\"".r.findFirstMatchIn(responseBody).map(_.group(1)).get
+  }
+
+  private def configWithImportLimits(maxRows: Int, maxBodyBytes: Int): AppConfig =
+    AppConfig
+      .fromMap(
+        Map(
+          "APP_ENV" -> "test",
+          "JWT_SECRET" -> "test-jwt-secret-for-import-routes",
+          "API_KEY_PEPPER" -> "test-api-key-pepper-for-import-routes",
+          "DATABASE_URL" -> container.get.getJdbcUrl,
+          "REDIS_URL" -> "redis://localhost:6379",
+          "SELF_REGISTRATION_ENABLED" -> "true",
+          "MAX_IMPORT_ROWS" -> maxRows.toString,
+          "MAX_IMPORT_BODY_BYTES" -> maxBodyBytes.toString
+        )
+      )
+      .toOption
+      .get
+
   private def insertTenant(db: Connection, name: String, apiKey: String, pepper: String): UUID = {
     val tenantId = UUID.randomUUID()
     val statement = db.prepareStatement(
@@ -201,8 +343,10 @@ class ImportRoutesIntegrationSpec
     tenantId
   }
 
-  private def insertUserAndJwt(role: String): String = {
-    val tenantId = currentTenantId()
+  private def insertUserAndJwt(role: String): String =
+    insertUserAndJwtForTenant(currentTenantId(), role)
+
+  private def insertUserAndJwtForTenant(tenantId: UUID, role: String): String = {
     val userId = UUID.randomUUID()
     val statement = connection.get.prepareStatement(
       "insert into users (id, tenant_id, email, password_hash, name, role) values (?, ?, ?, 'hash', 'Import User', ?)"
@@ -261,6 +405,19 @@ class ImportRoutesIntegrationSpec
     try {
       statement.setObject(1, currentTenantId())
       statement.setString(2, externalRef)
+      val rows = statement.executeQuery()
+      rows.next()
+      rows.getInt(1)
+    } finally statement.close()
+  }
+
+  private def countRowsByCode(table: String, code: String): Int = {
+    val statement = connection.get.prepareStatement(
+      s"select count(*) from $table where tenant_id = ? and code = ?"
+    )
+    try {
+      statement.setObject(1, currentTenantId())
+      statement.setString(2, code)
       val rows = statement.executeQuery()
       rows.next()
       rows.getInt(1)
