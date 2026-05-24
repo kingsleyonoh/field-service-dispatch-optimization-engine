@@ -73,11 +73,12 @@ object CsvImportWrites {
       .mkString("[\"", "\",\"", "\"]")
     execute(
       db,
-      """insert into jobs (id, tenant_id, external_ref, job_type, priority, status, lat, lng, duration_minutes, sla_due_at, required_skills)
-        |values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+      """insert into jobs (id, tenant_id, external_ref, job_type, priority, status, lat, lng, duration_minutes, sla_due_at, required_skills, deferred_reason)
+        |values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)
         |on conflict (tenant_id, external_ref) do update set job_type = excluded.job_type, priority = excluded.priority,
         |status = excluded.status, lat = excluded.lat, lng = excluded.lng, duration_minutes = excluded.duration_minutes,
-        |sla_due_at = excluded.sla_due_at, required_skills = excluded.required_skills, updated_at = now()""".stripMargin,
+        |sla_due_at = excluded.sla_due_at, required_skills = excluded.required_skills,
+        |deferred_reason = excluded.deferred_reason, updated_at = now()""".stripMargin,
       UUID.randomUUID(),
       tenantId,
       row.required("external_ref"),
@@ -88,7 +89,8 @@ object CsvImportWrites {
       BigDecimal(row.required("lng")).bigDecimal,
       row.required("duration_minutes").toInt,
       Timestamp.from(Instant.parse(row.required("sla_due_at"))),
-      skillsJson
+      skillsJson,
+      row.value("deferred_reason").orNull
     )
   }
 

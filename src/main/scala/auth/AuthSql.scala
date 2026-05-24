@@ -15,7 +15,9 @@ private[auth] object AuthSql {
   ): Either[HttpResponse, AuthenticatedTenant] = {
     val apiHash = Security.apiKeyHash(rawApiKey, config.apiKeyPepper)
     val statement = db.prepareStatement(
-      "select id, name, legal_name, full_legal_name, display_name, contact->>'email' as contact_email, wordmark, brand_color, timezone, is_active from tenants where api_key_hash = ?"
+      """select id, name, legal_name, full_legal_name, display_name, address::text as address_json,
+        |registration::text as registration_json, contact::text as contact_json, wordmark, brand_color,
+        |timezone, is_active from tenants where api_key_hash = ?""".stripMargin
     )
     try {
       statement.setString(1, apiHash)
@@ -58,7 +60,8 @@ private[auth] object AuthSql {
   ): Either[HttpResponse, AuthenticatedTenant] = {
     val statement = db.prepareStatement(
       """select t.id, t.name, t.legal_name, t.full_legal_name, t.display_name,
-        |t.contact->>'email' as contact_email, t.wordmark, t.brand_color, t.timezone,
+        |t.address::text as address_json, t.registration::text as registration_json,
+        |t.contact::text as contact_json, t.wordmark, t.brand_color, t.timezone,
         |t.is_active, u.role as user_role, u.is_active as user_active
         |from tenants t join users u on u.tenant_id = t.id
         |where t.id = ? and u.id = ?""".stripMargin
@@ -124,10 +127,23 @@ private[auth] object AuthSql {
     legalName = rows.getString("legal_name"),
     fullLegalName = rows.getString("full_legal_name"),
     displayName = rows.getString("display_name"),
-    contactEmail = Option(rows.getString("contact_email")).getOrElse(""),
+    address = jsonTextMap(rows.getString("address_json")),
+    registration = jsonTextMap(rows.getString("registration_json")),
+    contact = jsonTextMap(rows.getString("contact_json")),
     wordmark = Option(rows.getString("wordmark")),
     brandColor = Option(rows.getString("brand_color")),
     timezone = rows.getString("timezone"),
     isActive = rows.getBoolean("is_active")
   )
+
+  private def jsonTextMap(json: String): Map[String, String] = {
+    val stringField = "\"((?:\\\\.|[^\"])*)\"\\s*:\\s*\"((?:\\\\.|[^\"])*)\"".r
+    stringField
+      .findAllMatchIn(Option(json).getOrElse("{}"))
+      .map(matchResult => unescapeJson(matchResult.group(1)) -> unescapeJson(matchResult.group(2)))
+      .toMap
+  }
+
+  private def unescapeJson(value: String): String =
+    value.replace("\\\"", "\"").replace("\\\\", "\\")
 }

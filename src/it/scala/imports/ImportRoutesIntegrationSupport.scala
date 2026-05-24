@@ -136,6 +136,18 @@ trait ImportRoutesIntegrationSupport extends BeforeAndAfterAll with Matchers {
   protected def countRowsByCode(table: String, code: String): Int =
     tenantCount(s"select count(*) from $table where tenant_id = ? and code = ?", code)
 
+  protected def jobStringField(externalRef: String, column: String): String = {
+    val statement = connection.get.prepareStatement(
+      s"select $column from jobs where tenant_id = ? and external_ref = ?"
+    )
+    try {
+      statement.setObject(1, currentTenantId())
+      statement.setString(2, externalRef)
+      val rows = statement.executeQuery()
+      if (rows.next()) rows.getString(1) else ""
+    } finally statement.close()
+  }
+
   private def currentTenantId(): UUID = ImportRoutesSupportSql.currentTenantId(connection.get)
 
   private def tenantCount(query: String, secondParam: String = ""): Int =

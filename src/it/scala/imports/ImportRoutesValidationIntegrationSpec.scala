@@ -44,6 +44,23 @@ class ImportRoutesValidationIntegrationSpec
 
         postCsv(
           routes,
+          "/api/imports/jobs",
+          "external_ref,job_type,priority,status,lat,lng,duration_minutes,sla_due_at,required_skills\nJOB-DRAFT-UNKNOWN-SKILL,repair,high,ready,51.510000,-0.110000,60,2026-05-25T10:00:00Z,electrical|solar_roof\n"
+        ) { body =>
+          status shouldBe StatusCodes.Created
+          body should include("\"status\":\"completed_with_errors\"")
+          body should include("\"success_count\":1")
+          body should include("\"error_count\":1")
+          body should include("line 2: unknown skill solar_roof; job persisted as draft")
+        }
+        countRowsByRef("jobs", "JOB-DRAFT-UNKNOWN-SKILL") shouldBe 1
+        jobStringField("JOB-DRAFT-UNKNOWN-SKILL", "status") shouldBe "draft"
+        jobStringField("JOB-DRAFT-UNKNOWN-SKILL", "deferred_reason") should include(
+          "unknown skill solar_roof"
+        )
+
+        postCsv(
+          routes,
           "/api/imports/technician_skills",
           "technician_external_ref,skill_code,level\nTECH-OTHER,electrical,expert\n"
         ) { body =>

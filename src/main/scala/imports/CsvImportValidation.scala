@@ -67,12 +67,26 @@ object CsvImportValidation {
       row: CsvRow
   ): Either[Vector[String], Unit] = {
     val skills = row.value("required_skills").toVector.flatMap(CsvImportFormat.splitSkills)
-    val errors = jobBaseErrors(row) ++ jobCapabilityErrors(row.value("job_type"), skills.toSet) ++
-      skills
-        .filterNot(code => CsvImportPersistence.existsBy(db, tenantId, "skills", "code", code))
-        .map(code => s"unknown skill $code")
+    val blockingErrors =
+      jobBaseErrors(row) ++ jobCapabilityErrors(row.value("job_type"), skills.toSet)
+    val errors = blockingErrors ++
+      Option
+        .when(blockingErrors.nonEmpty)(unknownJobSkillErrors(db, tenantId, row))
+        .toVector
+        .flatten
     errorsToEither(errors)
   }
+
+  def jobDraftErrors(db: Connection, tenantId: UUID, row: CsvRow): Vector[String] =
+    unknownJobSkillErrors(db, tenantId, row)
+
+  private def unknownJobSkillErrors(db: Connection, tenantId: UUID, row: CsvRow): Vector[String] =
+    row
+      .value("required_skills")
+      .toVector
+      .flatMap(CsvImportFormat.splitSkills)
+      .filterNot(code => CsvImportPersistence.existsBy(db, tenantId, "skills", "code", code))
+      .map(code => s"unknown skill $code")
 
   private def validateTravelMatrix(row: CsvRow): Either[Vector[String], Unit] = {
     val errors =

@@ -66,7 +66,12 @@ object CsvImportService {
           errors ++= rowErrors.map(error => s"line ${row.line}: $error")
         case None =>
           validateAndUpsert(db, tenantId, kind, row) match {
-            case Right(()) => success += 1
+            case Right(outcome) =>
+              success += 1
+              if (outcome.reportedErrors.nonEmpty) {
+                failedRows += 1
+                errors ++= outcome.reportedErrors.map(error => s"line ${row.line}: $error")
+              }
             case Left(rowErrors) =>
               failedRows += 1
               errors ++= rowErrors.map(error => s"line ${row.line}: $error")
@@ -81,10 +86,29 @@ object CsvImportService {
       tenantId: UUID,
       kind: String,
       row: CsvRow
-  ): Either[Vector[String], Unit] =
+  ): Either[Vector[String], RowUpsertOutcome] =
     CsvImportValidation
       .validate(db, tenantId, kind, row)
-      .flatMap(_ => CsvImportPersistence.upsert(db, tenantId, kind, row))
+      .flatMap(_ => upsertValidatedRow(db, tenantId, kind, row))
+
+  private def upsertValidatedRow(
+      db: Connection,
+      tenantId: UUID,
+      kind: String,
+      row: CsvRow
+  ): Either[Vector[String], RowUpsertOutcome] = {
+    val draftErrors =
+      if (kind == "jobs") CsvImportValidation.jobDraftErrors(db, tenantId, row) else Vector.empty
+    val persistedRow =
+      if (draftErrors.isEmpty) row
+      else
+        row.copy(values =
+          row.values ++ Map("status" -> "draft", "deferred_reason" -> draftErrors.mkString("; "))
+        )
+    CsvImportPersistence
+      .upsert(db, tenantId, kind, persistedRow)
+      .map(_ => RowUpsertOutcome(draftErrors.map(error => s"$error; job persisted as draft")))
+  }
 
   private def missingHeaderErrors(csv: String, header: Vector[String]): Vector[String] =
     if (header.isEmpty && csv.trim.nonEmpty) Vector("line 1: CSV header is required")
@@ -122,4 +146,6 @@ object CsvImportService {
       failedRows: Int,
       errorReport: Vector[String]
   )
+
+  private final case class RowUpsertOutcome(reportedErrors: Vector[String])
 }

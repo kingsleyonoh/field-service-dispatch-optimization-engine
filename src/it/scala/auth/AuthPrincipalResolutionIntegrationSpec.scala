@@ -70,6 +70,39 @@ class AuthPrincipalResolutionIntegrationSpec
         }
     }
 
+    "returns complete tenant identity JSON without cross-tenant leakage" in withRoutes { routes =>
+      val (alphaTenantId, alphaUserId) = insertTenantWithUser(
+        connection.get,
+        s"identity-alpha-${UUID.randomUUID()}",
+        "Identity Alpha",
+        s"identity-alpha-${UUID.randomUUID()}@example.test",
+        "correct horse battery staple",
+        "dispatcher"
+      )
+      insertTenantWithUser(
+        connection.get,
+        s"identity-beta-${UUID.randomUUID()}",
+        "Identity Beta",
+        s"identity-beta-${UUID.randomUUID()}@example.test",
+        "correct horse battery staple",
+        "dispatcher"
+      )
+      val jwt = Security.issueJwt(alphaTenantId, alphaUserId, TenantRole.Dispatcher, jwtSecret)
+
+      Get("/tenants/me").withHeaders(
+        akka.http.scaladsl.model.headers
+          .Authorization(akka.http.scaladsl.model.headers.OAuth2BearerToken(jwt))
+      ) ~> routes.routes ~> check {
+        status shouldBe StatusCodes.OK
+        val body = responseAs[String]
+        body should include("\"line1\":\"Identity Alpha Yard\"")
+        body should include("\"company_number\":\"Identity Alpha-REG\"")
+        body should include("\"phone\":\"phone-identity-alpha-")
+        body should not include "Identity Beta Yard"
+        body should not include "Identity Beta-REG"
+      }
+    }
+
     "resolves JWT principals against the current active user row" in withRoutes { routes =>
       val email = s"current-user-${UUID.randomUUID()}@example.test"
       val (tenantId, userId) = insertTenantWithUser(

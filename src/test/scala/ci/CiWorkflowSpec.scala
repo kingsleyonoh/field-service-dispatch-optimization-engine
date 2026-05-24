@@ -101,6 +101,43 @@ class CiWorkflowSpec extends AnyWordSpec with Matchers {
       phaseZero.indexOf(supportTitle).should(be < phaseZero.indexOf("[AUDIT] Phase 0 close-out"))
     }
 
+    "record the Phase 1 PRD validation support sweep before close-out" in {
+      val progress = Files.readString(Path.of("docs/progress.md"), StandardCharsets.UTF_8)
+      val phaseOne = progress
+        .split("(?m)(?=^## Phase )")
+        .find(_.startsWith("## Phase 1: Tenant Foundation, Data Model, and Imports"))
+        .getOrElse(fail("Phase 1 block missing from progress.md"))
+      val supportTitle =
+        "[FIX] Phase 1: Tenant Foundation, Data Model, and Imports support — run PRD validation sweep — PRD N/A (runtime support)"
+
+      phaseOne.should(include(s"- [x] $supportTitle"))
+      phaseOne.should(include("**Support workflow:** validate-prd"))
+      phaseOne.should(
+        include("**Support scope:** Phase 1: Tenant Foundation, Data Model, and Imports")
+      )
+      phaseOne.should(include("**Evidence:** PRD validation sweep found no objective Phase 1 gaps"))
+      phaseOne.indexOf(supportTitle).should(be < phaseOne.indexOf("[AUDIT] Phase 1 close-out"))
+    }
+
+    "document PRD-declared CSV import schemas for every Phase 1 import kind" in {
+      val importFormats =
+        Files.readString(Path.of("docs/import_formats.md"), StandardCharsets.UTF_8)
+      val requiredSnippets = Vector(
+        "POST /api/imports/technicians",
+        "external_ref,name,home_lat,home_lng,max_daily_minutes,overtime_allowed,status",
+        "POST /api/imports/skills",
+        "code,name",
+        "POST /api/imports/technician_skills",
+        "technician_external_ref,skill_code,level",
+        "POST /api/imports/jobs",
+        "external_ref,job_type,priority,status,lat,lng,duration_minutes,sla_due_at,required_skills",
+        "POST /api/imports/travel_matrix",
+        "origin_key,destination_key,travel_minutes,distance_km,source,observed_at"
+      )
+
+      requiredSnippets.foreach(snippet => importFormats.should(include(snippet)))
+    }
+
     "keep phase close-out audit rows after all work items in that phase" in {
       val progress = Files.readString(Path.of("docs/progress.md"), StandardCharsets.UTF_8)
       val phaseBlocks = progress

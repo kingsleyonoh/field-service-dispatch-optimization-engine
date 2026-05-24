@@ -111,8 +111,9 @@ object AuthRoutesIntegrationSupport extends Matchers {
     val tenantId = UUID.randomUUID()
     val userId = UUID.randomUUID()
     val tenantStatement = connection.prepareStatement(
-      """insert into tenants (id, name, api_key_hash, legal_name, full_legal_name, display_name, contact, timezone)
-        |values (?, ?, ?, ?, ?, ?, jsonb_build_object('email', ?), 'UTC')""".stripMargin
+      """insert into tenants (id, name, api_key_hash, legal_name, full_legal_name, display_name, address, registration, contact, timezone)
+        |values (?, ?, ?, ?, ?, ?, jsonb_build_object('line1', ?, 'city', ?, 'country', ?),
+        |jsonb_build_object('company_number', ?), jsonb_build_object('email', ?, 'phone', ?), 'UTC')""".stripMargin
     )
     try {
       tenantStatement.setObject(1, tenantId)
@@ -121,7 +122,12 @@ object AuthRoutesIntegrationSupport extends Matchers {
       tenantStatement.setString(4, s"$displayName Ltd")
       tenantStatement.setString(5, s"$displayName Limited")
       tenantStatement.setString(6, displayName)
-      tenantStatement.setString(7, s"ops-${UUID.randomUUID()}@example.test")
+      tenantStatement.setString(7, s"$displayName Yard")
+      tenantStatement.setString(8, s"$displayName City")
+      tenantStatement.setString(9, s"${displayName.take(2).toUpperCase}")
+      tenantStatement.setString(10, s"$displayName-REG")
+      tenantStatement.setString(11, s"ops-${UUID.randomUUID()}@example.test")
+      tenantStatement.setString(12, s"phone-$tenantName")
       tenantStatement.executeUpdate()
     } finally tenantStatement.close()
 

@@ -97,6 +97,18 @@ test('CSV import endpoints reject missing auth and preserve row-level validation
   expect(installText).toContain('completed_with_errors');
   expect(installText).toContain('install requires two_person');
 
+  const unknownSkillDraft = await request.post('/api/imports/jobs', {
+    headers: { 'X-API-Key': apiKey, 'Content-Type': 'text/csv' },
+    data: 'external_ref,job_type,priority,status,lat,lng,duration_minutes,sla_due_at,required_skills\nJOB-DRAFT-E2E,repair,high,ready,51.510000,-0.110000,60,2026-05-25T10:00:00Z,electrical|solar_roof\n',
+  });
+  expect(unknownSkillDraft.status()).toBe(201);
+  await expect(unknownSkillDraft.json()).resolves.toMatchObject({
+    kind: 'jobs',
+    status: 'completed_with_errors',
+    success_count: 1,
+    error_count: 1,
+  });
+
   const travelInvalid = await request.post('/api/imports/travel_matrix', {
     headers: { 'X-API-Key': apiKey, 'Content-Type': 'text/csv' },
     data: 'origin_key,destination_key,travel_minutes,distance_km,source,observed_at\nTECH-E2E,,0,-1,bad_source,not-a-time\n',
