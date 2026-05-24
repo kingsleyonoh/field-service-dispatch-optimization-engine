@@ -67,6 +67,24 @@ class CiWorkflowSpec extends AnyWordSpec with Matchers {
       secretShapedPostgresUrl.matcher(productionCompose).find().shouldBe(false)
     }
 
+    "record the Phase 0 PRD validation support sweep before close-out" in {
+      val progress = Files.readString(Path.of("docs/progress.md"), StandardCharsets.UTF_8)
+      val phaseZero = progress
+        .split("(?m)(?=^## Phase )")
+        .find(_.startsWith("## Phase 0: Project Foundation"))
+        .getOrElse(fail("Phase 0 block missing from progress.md"))
+      val supportTitle =
+        "[FIX] Phase 0: Project Foundation support — run PRD validation sweep — PRD N/A (runtime support)"
+
+      phaseZero.should(include(s"- [x] $supportTitle"))
+      phaseZero.should(include("**Support workflow:** validate-prd"))
+      phaseZero.should(include("**Support scope:** Phase 0: Project Foundation"))
+      phaseZero.should(
+        include("**Evidence:** PRD validation sweep found no objective Phase 0 gaps")
+      )
+      phaseZero.indexOf(supportTitle).should(be < phaseZero.indexOf("[AUDIT] Phase 0 close-out"))
+    }
+
     "keep phase close-out audit rows after all work items in that phase" in {
       val progress = Files.readString(Path.of("docs/progress.md"), StandardCharsets.UTF_8)
       val phaseBlocks = progress
