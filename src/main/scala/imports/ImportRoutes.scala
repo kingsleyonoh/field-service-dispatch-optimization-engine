@@ -5,7 +5,7 @@ import akka.http.scaladsl.server.Directives.*
 import akka.http.scaladsl.server.{MalformedRequestContentRejection, RejectionHandler, Route}
 import api.ErrorResponses
 import app.AppConfig
-import auth.{AuthRoutes, TenantRole}
+import auth.{AuthRoutes, DispatchResource, Policies, PolicyAction}
 import json.{JsonValue, SnapshotCodec}
 
 import java.sql.Connection
@@ -68,7 +68,7 @@ class ImportRoutes(config: AppConfig, db: Connection) {
         .fold(
           identity,
           authenticated =>
-            if (!allowed(authenticated.principal.role, kind))
+            if (!canImport(authenticated.principal.role, kind))
               ErrorResponses.json("FORBIDDEN_IMPORT", s"Role may not import $kind", 403)
             else if (rowLimitExceeded(body))
               ErrorResponses.json(
@@ -99,7 +99,13 @@ class ImportRoutes(config: AppConfig, db: Connection) {
           .fold(
             identity,
             authenticated =>
-              if (!Set(TenantRole.Admin, TenantRole.Dispatcher)(authenticated.principal.role))
+              if (
+                !Policies.can(
+                  authenticated.principal.role,
+                  PolicyAction.Read,
+                  DispatchResource.AuditLogs
+                )
+              )
                 ErrorResponses
                   .json("FORBIDDEN_IMPORT_REPORT", "Role may not view import reports", 403)
               else importReport(UUID.fromString(authenticated.tenant.id), batchId)
@@ -133,10 +139,13 @@ class ImportRoutes(config: AppConfig, db: Connection) {
     } finally statement.close()
   }
 
-  private def allowed(role: TenantRole, kind: String): Boolean = role match {
-    case TenantRole.Admin      => true
-    case TenantRole.Dispatcher => Set("technicians", "jobs")(kind)
-    case _                     => false
+  private def canImport(role: auth.TenantRole, kind: String): Boolean =
+    Policies.can(role, PolicyAction.Manage, importResource(kind))
+
+  private def importResource(kind: String): DispatchResource = kind match {
+    case "jobs"                                         => DispatchResource.Jobs
+    case "technicians" | "skills" | "technician_skills" => DispatchResource.Technicians
+    case "travel_matrix"                                => DispatchResource.ObjectiveSettings
   }
 
   private def jsonResponse(status: Int, value: JsonValue): HttpResponse =
