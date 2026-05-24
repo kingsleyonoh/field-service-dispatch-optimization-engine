@@ -17,7 +17,7 @@ class AppConfigSpec extends AnyWordSpec with Matchers {
           "SELF_REGISTRATION_ENABLED" -> "true",
           "JWT_SECRET" -> "test-jwt-secret",
           "API_KEY_PEPPER" -> "test-api-pepper",
-          "DATABASE_URL" -> "jdbc:postgresql://localhost:5432/field_dispatch?user=field_dispatch&password=field_dispatch",
+          "DATABASE_URL" -> "jdbc:postgresql://localhost:55432/field_dispatch?user=field_dispatch&password=field_dispatch",
           "REDIS_URL" -> "redis://localhost:6379"
         )
       )
@@ -36,7 +36,7 @@ class AppConfigSpec extends AnyWordSpec with Matchers {
           "PORT" -> "not-a-port",
           "JWT_SECRET" -> "test-jwt-secret",
           "API_KEY_PEPPER" -> "test-api-pepper",
-          "DATABASE_URL" -> "jdbc:postgresql://localhost:5432/field_dispatch?user=field_dispatch&password=field_dispatch",
+          "DATABASE_URL" -> "jdbc:postgresql://localhost:55432/field_dispatch?user=field_dispatch&password=field_dispatch",
           "REDIS_URL" -> "redis://localhost:6379"
         )
       )
@@ -56,7 +56,7 @@ class AppConfigSpec extends AnyWordSpec with Matchers {
           |SELF_REGISTRATION_ENABLED=true
           |JWT_SECRET=change-me
           |API_KEY_PEPPER=change-me
-          |DATABASE_URL=jdbc:postgresql://localhost:5432/field_dispatch?user=field_dispatch&password=field_dispatch
+          |DATABASE_URL=jdbc:postgresql://localhost:55432/field_dispatch?user=field_dispatch&password=field_dispatch
           |REDIS_URL=redis://localhost:6379
           |NOTIFICATION_HUB_ENABLED=false
           |WORKFLOW_ENGINE_ENABLED=false
@@ -74,7 +74,7 @@ class AppConfigSpec extends AnyWordSpec with Matchers {
       config.port.shouldBe(18080)
       config.jwtSecret.shouldBe("runtime-secret")
       config.databaseUrl.shouldBe(
-        "jdbc:postgresql://localhost:5432/field_dispatch?user=field_dispatch&password=field_dispatch"
+        "jdbc:postgresql://localhost:55432/field_dispatch?user=field_dispatch&password=field_dispatch"
       )
     }
 
@@ -82,7 +82,7 @@ class AppConfigSpec extends AnyWordSpec with Matchers {
       val workingDirectory = Files.createTempDirectory("field-dispatch-bad-config")
       Files.writeString(
         workingDirectory.resolve(".env.example"),
-        "JWT_SECRET\nAPI_KEY_PEPPER=change-me\nDATABASE_URL=jdbc:postgresql://localhost:5432/field_dispatch?user=field_dispatch&password=field_dispatch\nREDIS_URL=redis://localhost:6379\n",
+        "JWT_SECRET\nAPI_KEY_PEPPER=change-me\nDATABASE_URL=jdbc:postgresql://localhost:55432/field_dispatch?user=field_dispatch&password=field_dispatch\nREDIS_URL=redis://localhost:6379\n",
         StandardCharsets.UTF_8
       )
 
@@ -97,7 +97,7 @@ class AppConfigSpec extends AnyWordSpec with Matchers {
           "APP_ENV" -> "production",
           "JWT_SECRET" -> "change-me",
           "API_KEY_PEPPER" -> "change-me",
-          "DATABASE_URL" -> "jdbc:postgresql://localhost:5432/field_dispatch?user=field_dispatch&password=field_dispatch",
+          "DATABASE_URL" -> "jdbc:postgresql://localhost:55432/field_dispatch?user=field_dispatch&password=field_dispatch",
           "REDIS_URL" -> "redis://localhost:6379"
         )
       )
@@ -111,7 +111,7 @@ class AppConfigSpec extends AnyWordSpec with Matchers {
           "APP_ENV" -> "production",
           "JWT_SECRET" -> "short-production-secret",
           "API_KEY_PEPPER" -> "another-short-secret",
-          "DATABASE_URL" -> "jdbc:postgresql://localhost:5432/field_dispatch?user=field_dispatch&password=field_dispatch",
+          "DATABASE_URL" -> "jdbc:postgresql://localhost:55432/field_dispatch?user=field_dispatch&password=field_dispatch",
           "REDIS_URL" -> "redis://localhost:6379"
         )
       )
@@ -125,7 +125,7 @@ class AppConfigSpec extends AnyWordSpec with Matchers {
           "APP_ENV" -> "production",
           "JWT_SECRET" -> "prod-jwt-secret-with-at-least-32-chars",
           "API_KEY_PEPPER" -> "prod-api-pepper-with-at-least-32-chars",
-          "DATABASE_URL" -> "jdbc:postgresql://localhost:5432/field_dispatch?user=field_dispatch&password=field_dispatch",
+          "DATABASE_URL" -> "jdbc:postgresql://localhost:55432/field_dispatch?user=field_dispatch&password=field_dispatch",
           "REDIS_URL" -> "redis://localhost:6379",
           "NOTIFICATION_HUB_ENABLED" -> "true",
           "WORKFLOW_ENGINE_ENABLED" -> "true"
@@ -140,7 +140,7 @@ class AppConfigSpec extends AnyWordSpec with Matchers {
 
       example.should(
         include(
-          "DATABASE_URL=jdbc:postgresql://localhost:5432/field_dispatch?user=field_dispatch&password=field_dispatch"
+          "DATABASE_URL=jdbc:postgresql://localhost:55432/field_dispatch?user=field_dispatch&password=field_dispatch"
         )
       )
     }

@@ -18,7 +18,7 @@ export default defineConfig({
       SELF_REGISTRATION_ENABLED: 'true',
       JWT_SECRET: 'playwright-jwt-secret',
       API_KEY_PEPPER: 'playwright-api-key-pepper',
-      DATABASE_URL: 'jdbc:postgresql://localhost:5432/field_dispatch?user=field_dispatch&password=field_dispatch',
+      DATABASE_URL: 'jdbc:postgresql://localhost:55432/field_dispatch?user=field_dispatch&password=field_dispatch',
       REDIS_URL: 'redis://localhost:6379',
       NOTIFICATION_HUB_ENABLED: 'false',
       WORKFLOW_ENGINE_ENABLED: 'false',

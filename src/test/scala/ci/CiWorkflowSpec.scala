@@ -55,7 +55,7 @@ class CiWorkflowSpec extends AnyWordSpec with Matchers {
 
       prd.should(
         include(
-          "DATABASE_URL=jdbc:postgresql://localhost:5432/field_dispatch?user=field_dispatch&password=<POSTGRES_PASSWORD>"
+          "DATABASE_URL=jdbc:postgresql://localhost:55432/field_dispatch?user=field_dispatch&password=<POSTGRES_PASSWORD>"
         )
       )
       secretShapedPostgresUrl.matcher(prd).find().shouldBe(false)
