@@ -5,7 +5,7 @@ services:
     env_file: .env
     environment:
       APP_BASE_URL: https://field-service-dispatch-optimization-engine.kingsleyonoh.com
-      DATABASE_URL: postgres://field_dispatch:${POSTGRES_PASSWORD}@postgres:5432/field_dispatch
+      DATABASE_URL: "jdbc:postgresql://postgres:5432/field_dispatch?user=field_dispatch&password=${POSTGRES_PASSWORD}"
       REDIS_URL: redis://redis:6379
     ports:
       - "8080:8080"

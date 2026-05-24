@@ -5,6 +5,7 @@ import org.scalatest.wordspec.AnyWordSpec
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
+import java.util.regex.Pattern
 
 class CiWorkflowSpec extends AnyWordSpec with Matchers {
   "CI workflow" should {
@@ -40,6 +41,30 @@ class CiWorkflowSpec extends AnyWordSpec with Matchers {
       buildDefinition.should(
         include("case PathList(\"META-INF\", \"io.netty.versions.properties\")")
       )
+    }
+
+    "document JDBC database URLs without secret-shaped PostgreSQL credentials" in {
+      val prd = Files.readString(
+        Path.of("docs/field-service-dispatch-optimization-engine_prd.md"),
+        StandardCharsets.UTF_8
+      )
+      val productionCompose =
+        Files.readString(Path.of("docker-compose.prod.yml"), StandardCharsets.UTF_8)
+      val secretShapedPostgresUrl =
+        Pattern.compile("DATABASE_URL[:=] ?postgres(ql)?://[^\\s:]+:[^@\\s]+@")
+
+      prd.should(
+        include(
+          "DATABASE_URL=jdbc:postgresql://localhost:5432/field_dispatch?user=field_dispatch&password=<POSTGRES_PASSWORD>"
+        )
+      )
+      secretShapedPostgresUrl.matcher(prd).find().shouldBe(false)
+      productionCompose.should(
+        include(
+          "DATABASE_URL: \"jdbc:postgresql://postgres:5432/field_dispatch?user=field_dispatch&password=${POSTGRES_PASSWORD}\""
+        )
+      )
+      secretShapedPostgresUrl.matcher(productionCompose).find().shouldBe(false)
     }
   }
 }
