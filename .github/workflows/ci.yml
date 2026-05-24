@@ -1,0 +1,112 @@
+name: ci
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scala-and-browser-gates:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: field_dispatch
+          POSTGRES_USER: field_dispatch
+          POSTGRES_PASSWORD: field_dispatch
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U field_dispatch -d field_dispatch"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      APP_ENV: test
+      APP_BASE_URL: http://127.0.0.1:18080
+      PORT: 18080
+      SELF_REGISTRATION_ENABLED: "true"
+      JWT_SECRET: ci-jwt-secret
+      API_KEY_PEPPER: ci-api-key-pepper
+      DATABASE_URL: jdbc:postgresql://localhost:5432/field_dispatch?user=field_dispatch&password=field_dispatch
+      REDIS_URL: redis://localhost:6379
+      NOTIFICATION_HUB_ENABLED: "false"
+      WORKFLOW_ENGINE_ENABLED: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: sbt
+
+      - name: Set up sbt launcher
+        uses: sbt/setup-sbt@v1
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install browser dependencies
+        run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Check formatting
+        run: sbt scalafmtCheckAll
+
+      - name: Run unit tests
+        run: sbt test
+
+      - name: Run Testcontainers integration tests
+        run: sbt IntegrationTest/test
+
+      - name: Run Playwright smoke
+        run: npx playwright test
+
+  ghcr-image:
+    runs-on: ubuntu-latest
+    needs: scala-and-browser-gates
+    if: github.event_name == 'push'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/${{ github.repository }}:${{ github.sha }}

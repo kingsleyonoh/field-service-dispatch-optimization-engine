@@ -1,0 +1,7 @@
+tenant_slug,code,name
+tenant_acme,electrical,Electrical repair
+tenant_acme,hvac,HVAC service
+tenant_acme,emergency_response,Emergency response
+tenant_globex,electrical,Elektrisk service
+tenant_globex,solar,Solcelle service
+tenant_globex,emergency_response,Akuttberedskap

@@ -1,0 +1,2 @@
+tenant_slug,referenced_tenant_slug,external_ref,job_type,priority,status,lat,lng,duration_minutes,sla_due_at,required_skills
+tenant_acme,tenant_globex,JOB-XLEAK,repair,high,ready,51.509000,-0.118000,90,2026-05-25T10:00:00Z,electrical

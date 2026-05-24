@@ -1,0 +1,54 @@
+[
+  {
+    "slug": "tenant_acme",
+    "id": "00000000-0000-0000-0000-0000000000a1",
+    "name": "acme-field-ops",
+    "legal_name": "Acme Field Ops Ltd",
+    "full_legal_name": "Acme Field Operations Limited",
+    "display_name": "Acme Dispatch",
+    "address": {
+      "line1": "10 King Street",
+      "city": "London",
+      "postcode": "SW1A 1AA",
+      "country": "GB"
+    },
+    "registration": {
+      "field_service_license": "UK-FS-100",
+      "tax_id": "GB100200300"
+    },
+    "contact": {
+      "email": "ops@acme-dispatch.example",
+      "phone": "+44 20 0000 1000",
+      "support_url": "https://acme-dispatch.example/support"
+    },
+    "wordmark": "/brand/acme.svg",
+    "brand_color": "#0f766e",
+    "timezone": "Europe/London"
+  },
+  {
+    "slug": "tenant_globex",
+    "id": "00000000-0000-0000-0000-0000000000b2",
+    "name": "globex-nordic-field",
+    "legal_name": "Globex Sørvis AS",
+    "full_legal_name": "Globex Field Sørvis Aksjeselskap",
+    "display_name": "Globex Nordic Dispatch",
+    "address": {
+      "line1": "Fjordgata 42",
+      "city": "Trondheim",
+      "postcode": "7010",
+      "country": "NO"
+    },
+    "registration": {
+      "field_service_license": "NO-FS-ø-42",
+      "tax_id": "NO99887766MVA"
+    },
+    "contact": {
+      "email": "vakt@globex.example",
+      "phone": "+47 22 00 00 42",
+      "support_url": "https://globex.example/hjelp"
+    },
+    "wordmark": "/brand/globex.svg",
+    "brand_color": "#1d4ed8",
+    "timezone": "Europe/Oslo"
+  }
+]

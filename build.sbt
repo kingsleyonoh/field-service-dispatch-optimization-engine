@@ -38,5 +38,14 @@ lazy val root = (project in file("."))
     Test / testOptions += Tests.Argument(TestFrameworks.ScalaTest, "-l", "integration"),
     IntegrationTest / fork := true,
     IntegrationTest / parallelExecution := false,
-    Compile / run / fork := true
+    Compile / run / fork := true,
+    assembly / assemblyMergeStrategy := {
+      // module-info.class is emitted by several Java 9+ dependencies with incompatible contents.
+      case PathList("module-info.class") => MergeStrategy.discard
+      // META-INF/versions/9/module-info.class is also duplicated across multi-release jars.
+      case PathList("META-INF", "versions", "9", "module-info.class") => MergeStrategy.discard
+      // META-INF/io.netty.versions.properties is duplicated by Netty modules in Akka HTTP's graph.
+      case PathList("META-INF", "io.netty.versions.properties") => MergeStrategy.first
+      case path => (assembly / assemblyMergeStrategy).value(path)
+    }
   )

@@ -17,7 +17,7 @@ Desktop-first dispatch board with semantic tables, filters, side panels for expl
 Every screen must handle loading, empty, infeasible, partial, accepted, stale-travel, validation-error, permission-denied, and integration-disabled states.
 
 ## Accessibility
-Keyboard plan actions, semantic tables, visible focus rings, ARIA live/status regions for solver progress, and sufficient contrast for alert badges.
+Keyboard plan actions, semantic tables, visible focus rings, ARIA live/status regions for solver progress, and sufficient contrast for alert badges. Motion must be minimal, must respect `prefers-reduced-motion`, and must never hide loading, validation-error, permission-denied, or integration-disabled states.
 
 ## Evidence Flags
 Capture `MOBILE_VIEWPORT_PASS`, `FRONTEND_IMPECCABLE_AUDIT_PASS`, and `FRONTEND_IMPECCABLE_POLISH_PASS` during frontend batches.
