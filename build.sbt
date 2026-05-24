@@ -39,6 +39,7 @@ lazy val root = (project in file("."))
     IntegrationTest / fork := true,
     IntegrationTest / parallelExecution := false,
     Compile / run / fork := true,
+    Compile / run / mainClass := Some("Main"),
     assembly / assemblyMergeStrategy := {
       // module-info.class is emitted by several Java 9+ dependencies with incompatible contents.
       case PathList("module-info.class") => MergeStrategy.discard

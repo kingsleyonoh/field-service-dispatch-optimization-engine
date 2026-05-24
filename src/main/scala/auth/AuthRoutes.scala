@@ -167,7 +167,7 @@ class AuthRoutes(config: AppConfig, db: Connection) {
     )
   }
 
-  private def resolve(
+  def resolve(
       apiKey: Option[String],
       authorization: Option[String]
   ): Either[HttpResponse, AuthenticatedTenant] = {
