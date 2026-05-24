@@ -59,12 +59,14 @@ object AppConfig {
       appEnv = values.getOrElse("APP_ENV", "development")
       jwtSecret <- required(values, "JWT_SECRET")
       apiKeyPepper <- required(values, "API_KEY_PEPPER")
-      _ <- nonPlaceholderSecret(appEnv, "JWT_SECRET", jwtSecret)
-      _ <- nonPlaceholderSecret(appEnv, "API_KEY_PEPPER", apiKeyPepper)
+      _ <- secureSecret(appEnv, "JWT_SECRET", jwtSecret)
+      _ <- secureSecret(appEnv, "API_KEY_PEPPER", apiKeyPepper)
       databaseUrl <- required(values, "DATABASE_URL")
       redisUrl <- required(values, "REDIS_URL")
       notificationEnabled <- bool(values, "NOTIFICATION_HUB_ENABLED", default = false)
       workflowEnabled <- bool(values, "WORKFLOW_ENGINE_ENABLED", default = false)
+      _ <- requiredWhenEnabled(appEnv, notificationEnabled, values, "NOTIFICATION_HUB_API_KEY")
+      _ <- requiredWhenEnabled(appEnv, workflowEnabled, values, "WORKFLOW_ENGINE_API_KEY")
     } yield AppConfig(
       appEnv = appEnv,
       baseUrl = values.getOrElse("APP_BASE_URL", "http://localhost:8080"),
@@ -153,15 +155,29 @@ object AppConfig {
   private def required(values: Map[String, String], key: String): Either[String, String] =
     values.get(key).filter(_.nonEmpty).toRight(s"Missing required environment variable $key")
 
-  private def nonPlaceholderSecret(
+  private def secureSecret(
       appEnv: String,
       key: String,
       value: String
   ): Either[String, Unit] = {
-    val localEnv = Set("development", "test").contains(appEnv)
-    if (localEnv || !Set("change-me", "xxxxx").contains(value)) Right(())
-    else Left(s"$key must be set to a non-placeholder value outside development/test")
+    if (localEnv(appEnv)) Right(())
+    else if (Set("change-me", "xxxxx").contains(value))
+      Left(s"$key must be set to a non-placeholder value outside development/test")
+    else if (value.length < 32)
+      Left(s"$key must be at least 32 characters outside development/test")
+    else Right(())
   }
+
+  private def requiredWhenEnabled(
+      appEnv: String,
+      enabled: Boolean,
+      values: Map[String, String],
+      key: String
+  ): Either[String, Unit] =
+    if (!enabled || localEnv(appEnv) || values.get(key).exists(_.nonEmpty)) Right(())
+    else Left(s"$key is required when its integration is enabled outside development/test")
+
+  private def localEnv(appEnv: String): Boolean = Set("development", "test").contains(appEnv)
 
   private def int(values: Map[String, String], key: String, default: Int): Either[String, Int] =
     values

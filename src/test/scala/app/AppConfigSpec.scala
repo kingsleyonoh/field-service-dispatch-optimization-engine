@@ -105,6 +105,36 @@ class AppConfigSpec extends AnyWordSpec with Matchers {
       invalid.left.toOption.get.should(include("JWT_SECRET must be set to a non-placeholder value"))
     }
 
+    "reject weak production JWT and API key secrets" in {
+      val invalid = AppConfig.fromMap(
+        Map(
+          "APP_ENV" -> "production",
+          "JWT_SECRET" -> "short-production-secret",
+          "API_KEY_PEPPER" -> "another-short-secret",
+          "DATABASE_URL" -> "jdbc:postgresql://localhost:5432/field_dispatch?user=field_dispatch&password=field_dispatch",
+          "REDIS_URL" -> "redis://localhost:6379"
+        )
+      )
+
+      invalid.left.toOption.get.should(include("JWT_SECRET must be at least 32 characters"))
+    }
+
+    "require API credentials when optional integrations are enabled outside local environments" in {
+      val invalid = AppConfig.fromMap(
+        Map(
+          "APP_ENV" -> "production",
+          "JWT_SECRET" -> "prod-jwt-secret-with-at-least-32-chars",
+          "API_KEY_PEPPER" -> "prod-api-pepper-with-at-least-32-chars",
+          "DATABASE_URL" -> "jdbc:postgresql://localhost:5432/field_dispatch?user=field_dispatch&password=field_dispatch",
+          "REDIS_URL" -> "redis://localhost:6379",
+          "NOTIFICATION_HUB_ENABLED" -> "true",
+          "WORKFLOW_ENGINE_ENABLED" -> "true"
+        )
+      )
+
+      invalid.left.toOption.get.should(include("NOTIFICATION_HUB_API_KEY is required"))
+    }
+
     "keep the committed database URL aligned with the Docker Compose Postgres credentials" in {
       val example = Files.readString(java.nio.file.Path.of(".env.example"), StandardCharsets.UTF_8)
 
