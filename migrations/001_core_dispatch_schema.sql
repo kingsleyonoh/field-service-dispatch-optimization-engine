@@ -173,6 +173,7 @@ create table if not exists assignments (
   travel_minutes integer null,
   cost_components jsonb not null default '{}'::jsonb,
   explanation jsonb not null default '{}'::jsonb,
+  lock_version integer not null default 0,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (tenant_id, id),

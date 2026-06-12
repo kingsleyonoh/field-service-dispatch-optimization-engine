@@ -1,0 +1,149 @@
+package replay
+
+import akka.http.scaladsl.model.{ContentTypes, HttpEntity, HttpResponse, StatusCodes}
+import akka.http.scaladsl.server.Directives.*
+import akka.http.scaladsl.server.Route
+import api.ErrorResponses
+import app.AppConfig
+import auth.{AuthRoutes, DispatchResource, Policies, PolicyAction, TenantRole, SimpleJson}
+import constraints.PlanningWindow
+import json.{JsonValue, SnapshotCodec}
+import plans.{PlanRepository}
+
+import java.sql.{Connection, Timestamp}
+import java.time.Instant
+import java.util.UUID
+import scala.util.Try
+
+class ReplayRoutes(config: AppConfig, db: Connection) {
+  private val authRoutes = AuthRoutes(config, db)
+
+  val routes: Route = pathPrefix("api" / "replays") {
+    optionalHeaderValueByName("X-API-Key") { apiKey =>
+      optionalHeaderValueByName("Authorization") { authorization =>
+        pathEndOrSingleSlash {
+          post { entity(as[String]) { body => complete(runReplay(apiKey, authorization, body)) } }
+        } ~ path(JavaUUID) { replayId =>
+          get { complete(getReplay(apiKey, authorization, replayId)) }
+        }
+      }
+    }
+  }
+
+  private def runReplay(
+      apiKey: Option[String],
+      authorization: Option[String],
+      body: String
+  ): HttpResponse = authRoutes
+    .resolve(apiKey, authorization)
+    .fold(
+      identity,
+      authenticated =>
+        if (authenticated.principal.role != TenantRole.Admin)
+          ErrorResponses
+            .json("FORBIDDEN_REPLAY_RUN", "Only admins may start replay benchmarks", 403)
+        else
+          parseWindow(body).flatMap(window =>
+            ReplayService.validateWindow(window, config.solver.replayMaxDays).map(_ => window)
+          ) match {
+            case Left(message) => ErrorResponses.json("INVALID_REPLAY_WINDOW", message, 400)
+            case Right(window) =>
+              val bundle = PlanRepository.loadInput(db, authenticated, window)
+              val report = ReplayService.compare(bundle.input, config.solver.timeoutSeconds)
+              val replayId = persistReplay(UUID.fromString(authenticated.tenant.id), window, report)
+              jsonResponse(
+                StatusCodes.Created.intValue,
+                JsonValue.JsObject(
+                  report.json.fields ++ Map(
+                    "replay_id" -> JsonValue.JsString(replayId.toString),
+                    "status" -> JsonValue.JsString("completed")
+                  )
+                )
+              )
+          }
+    )
+
+  private def getReplay(
+      apiKey: Option[String],
+      authorization: Option[String],
+      replayId: UUID
+  ): HttpResponse = authRoutes
+    .resolve(apiKey, authorization)
+    .fold(
+      identity,
+      authenticated =>
+        if (!Policies.can(authenticated.principal.role, PolicyAction.Read, DispatchResource.Plans))
+          ErrorResponses.json("FORBIDDEN_REPLAY_READ", "Role may not read replay reports", 403)
+        else replayJson(UUID.fromString(authenticated.tenant.id), replayId)
+    )
+
+  private def parseWindow(body: String): Either[String, PlanningWindow] = for {
+    startRaw <- SimpleJson
+      .field(body, "planning_window_start")
+      .toRight("planning_window_start is required")
+    endRaw <- SimpleJson
+      .field(body, "planning_window_end")
+      .toRight("planning_window_end is required")
+    start <- Try(Instant.parse(startRaw)).toEither.left.map(_ =>
+      "planning_window_start must be an ISO instant"
+    )
+    end <- Try(Instant.parse(endRaw)).toEither.left.map(_ =>
+      "planning_window_end must be an ISO instant"
+    )
+  } yield PlanningWindow(start, end)
+
+  private def persistReplay(
+      tenantId: UUID,
+      window: PlanningWindow,
+      report: ReplayComparisonReport
+  ): UUID = {
+    val replayId = UUID.randomUUID()
+    val statement = db.prepareStatement(
+      """insert into replay_runs (id, tenant_id, status, window_start, window_end, policy, input_snapshot, metrics)
+        |values (?, ?, 'completed', ?, ?, 'optimizer', ?::jsonb, ?::jsonb)""".stripMargin
+    )
+    try {
+      statement.setObject(1, replayId)
+      statement.setObject(2, tenantId)
+      statement.setTimestamp(3, Timestamp.from(window.start))
+      statement.setTimestamp(4, Timestamp.from(window.end))
+      statement.setString(5, report.json.render)
+      statement.setString(6, report.metrics.render)
+      statement.executeUpdate()
+      replayId
+    } finally statement.close()
+  }
+
+  private def replayJson(tenantId: UUID, replayId: UUID): HttpResponse = {
+    val statement = db.prepareStatement(
+      """select id, status, input_snapshot::text as report, metrics::text as metrics, created_at
+        |from replay_runs where tenant_id = ? and id = ?""".stripMargin
+    )
+    try {
+      statement.setObject(1, tenantId)
+      statement.setObject(2, replayId)
+      val rows = statement.executeQuery()
+      if (!rows.next()) ErrorResponses.json("REPLAY_NOT_FOUND", "Replay was not found", 404)
+      else
+        jsonResponse(
+          StatusCodes.OK.intValue,
+          JsonValue.obj(
+            "replay_id" -> JsonValue.JsString(rows.getObject("id", classOf[UUID]).toString),
+            "status" -> JsonValue.JsString(rows.getString("status")),
+            "report" -> JsonValue.JsString(rows.getString("report")),
+            "metrics" -> JsonValue.JsString(rows.getString("metrics")),
+            "created_at" -> JsonValue.JsString(rows.getTimestamp("created_at").toInstant.toString)
+          )
+        )
+    } finally statement.close()
+  }
+
+  private def jsonResponse(status: Int, value: JsonValue): HttpResponse = HttpResponse(
+    status = status,
+    entity = HttpEntity(ContentTypes.`application/json`, SnapshotCodec.render(value))
+  )
+}
+
+object ReplayRoutes {
+  def apply(config: AppConfig, db: Connection): ReplayRoutes = new ReplayRoutes(config, db)
+}

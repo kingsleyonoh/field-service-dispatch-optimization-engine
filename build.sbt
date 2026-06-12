@@ -28,9 +28,11 @@ lazy val root = (project in file("."))
       "org.postgresql" % "postgresql" % "42.7.5",
       "com.zaxxer" % "HikariCP" % "6.2.1",
       "dev.profunktor" %% "redis4cats-effects" % "1.7.2",
+      "com.google.ortools" % "ortools-java" % "9.11.4210",
       "org.scalatest" %% "scalatest" % "3.2.19" % "test,it",
       "org.scalameta" %% "munit" % "1.1.0" % Test,
-      ("com.typesafe.akka" %% "akka-http-testkit" % "10.5.3" % Test).cross(CrossVersion.for3Use2_13),
+      ("com.typesafe.akka" %% "akka-http-testkit" % "10.5.3" % Test)
+        .cross(CrossVersion.for3Use2_13),
       ("com.typesafe.akka" %% "akka-testkit" % "2.8.8" % Test).cross(CrossVersion.for3Use2_13),
       "org.testcontainers" % "testcontainers" % "1.20.6",
       "org.testcontainers" % "postgresql" % "1.20.6"

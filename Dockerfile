@@ -8,7 +8,9 @@ RUN sbt assembly
 
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
+RUN addgroup -S dispatch && adduser -S dispatch -G dispatch
 ENV APP_ENV=production PORT=8080
 COPY --from=build /app/target/scala-*/field-service-dispatch-optimization-engine*.jar /app/app.jar
 EXPOSE 8080
+USER dispatch
 CMD ["java", "-jar", "/app/app.jar"]
