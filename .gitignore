@@ -24,6 +24,7 @@ Thumbs.db
 .idea/
 
 # AI Workflow System (proprietary — do not publish)
+.agent/
 .agent/workflows/
 .agent/guides/
 .agent/agents/
@@ -66,6 +67,8 @@ AGENTS.md
 .claude/statsig/
 
 # Klevar local operational tooling — managed by /refresh and never app source
+.klevar/
+.pi/
 tools/klevar-yolo-runtime/
 tools/klevar-pi-package/
 .yolo/refresh/
