@@ -105,5 +105,5 @@ object DemoSeedData {
   )
 
   val objectiveWeightsJson =
-    "{\"sla_lateness\":100,\"emergency_lateness\":500,\"travel_minute\":1,\"overtime_minute\":5,\"churn_move\":25}"
+    "{\"sla_lateness\":100,\"emergency_lateness\":500,\"travel_minutes\":1,\"overtime_minutes\":5,\"travel_minute\":1,\"overtime_minute\":5,\"churn_move\":25}"
 }

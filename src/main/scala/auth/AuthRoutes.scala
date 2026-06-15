@@ -1,6 +1,7 @@
 package auth
 
-import akka.http.scaladsl.model.{ContentTypes, HttpEntity, HttpResponse, StatusCodes}
+import akka.http.scaladsl.model.{ContentTypes, HttpEntity, HttpResponse, StatusCodes, Uri}
+import akka.http.scaladsl.model.headers.{HttpCookie, Location, `Set-Cookie`}
 import akka.http.scaladsl.server.Directives.*
 import akka.http.scaladsl.server.Route
 import api.ErrorResponses
@@ -30,7 +31,8 @@ class AuthRoutes(config: AppConfig, db: Connection) {
       }
 
   private def register(body: String): HttpResponse =
-    AuthRegistration.register(db, config, body, jsonResponse)
+    if (isFormBody(body)) AuthRegistration.register(db, config, body, htmlRegistrationResponse)
+    else AuthRegistration.register(db, config, body, jsonResponse)
 
   private def login(body: String): HttpResponse = {
     val email = SimpleJson.field(body, "email").map(_.trim.toLowerCase).getOrElse("")
@@ -45,19 +47,20 @@ class AuthRoutes(config: AppConfig, db: Connection) {
           .loginCandidates(db, email, parsedTenantId, tenantName)
           .fold(
             identity,
-            candidates => authenticateLogin(candidates, password)
+            candidates => authenticateLogin(candidates, password, isFormBody(body))
           )
     )
   }
 
   private def authenticateLogin(
       candidates: Vector[LoginCandidate],
-      password: String
+      password: String,
+      formLogin: Boolean
   ): HttpResponse =
     candidates match {
       case Vector() =>
         ErrorResponses.json("INVALID_CREDENTIALS", "Email or password is invalid", 401)
-      case one +: Vector() => authenticateLoginCandidate(one, password)
+      case one +: Vector() => authenticateLoginCandidate(one, password, formLogin)
       case _ =>
         ErrorResponses.json(
           "TENANT_REQUIRED",
@@ -107,7 +110,8 @@ class AuthRoutes(config: AppConfig, db: Connection) {
 
   private def authenticateLoginCandidate(
       candidate: LoginCandidate,
-      password: String
+      password: String,
+      formLogin: Boolean
   ): HttpResponse =
     if (!candidate.userActive || !candidate.tenantActive)
       ErrorResponses.json("TENANT_INACTIVE", "Tenant or user is inactive", 403)
@@ -121,7 +125,9 @@ class AuthRoutes(config: AppConfig, db: Connection) {
         config.jwtSecret,
         ttlSeconds = config.jwtTtlSeconds.toLong
       )
-      jsonResponse(StatusCodes.OK.intValue, JsonValue.obj("token" -> JsonValue.JsString(token)))
+      if (formLogin) sessionRedirect(token)
+      else
+        jsonResponse(StatusCodes.OK.intValue, JsonValue.obj("token" -> JsonValue.JsString(token)))
     }
 
   private def currentPrincipal(claims: JwtClaims): Either[HttpResponse, AuthenticatedTenant] =
@@ -149,6 +155,35 @@ class AuthRoutes(config: AppConfig, db: Connection) {
       )
     )
   }
+
+  private def isFormBody(body: String): Boolean =
+    body.contains("=") && !body.trim.startsWith("{")
+
+  private def sessionRedirect(token: String): HttpResponse =
+    HttpResponse(
+      status = StatusCodes.SeeOther,
+      headers = List(
+        Location(Uri("/")),
+        `Set-Cookie`(
+          HttpCookie(
+            name = "dispatch_session",
+            value = token,
+            path = Some("/"),
+            httpOnly = true
+          )
+        )
+      )
+    )
+
+  private def htmlRegistrationResponse(status: Int, value: JsonValue): HttpResponse =
+    HttpResponse(
+      status = status,
+      entity = HttpEntity(
+        ContentTypes.`text/html(UTF-8)`,
+        s"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tenant registered</title></head><body><main><h1>Tenant registered</h1><p>${SnapshotCodec
+            .render(value)}</p><p><a href="/login">Continue to login</a></p></main></body></html>"""
+      )
+    )
 
   private def jsonResponse(status: Int, value: JsonValue): HttpResponse =
     HttpResponse(

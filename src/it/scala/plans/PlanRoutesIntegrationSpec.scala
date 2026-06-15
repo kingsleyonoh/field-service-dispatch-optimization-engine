@@ -55,16 +55,18 @@ class PlanRoutesIntegrationSpec
         persistedAssignmentExplanations(db, tenant).mkString("\n") should include(
           "rejected_technicians"
         )
-        persistedAssignmentExplanations(db, tenant).mkString("\n") should include("unscheduled")
+        val _ =
+          persistedAssignmentExplanations(db, tenant).mkString("\n") should include("unscheduled")
     }
 
     "reject cross-tenant plan access" in withRoutes { routes =>
       val otherPlan = insertOtherTenantPlan()
 
-      Get(s"/api/plans/$otherPlan").withHeaders(authHeader.get) ~> routes.routes ~> check {
-        status shouldBe StatusCodes.NotFound
-        responseAs[String] should include("PLAN_NOT_FOUND")
-      }
+      val _ =
+        Get(s"/api/plans/$otherPlan").withHeaders(authHeader.get) ~> routes.routes ~> check {
+          status shouldBe StatusCodes.NotFound
+          responseAs[String] should include("PLAN_NOT_FOUND")
+        }
     }
 
     "enforce plan policies and validate planning windows" in withRoutes { routes =>
@@ -75,17 +77,18 @@ class PlanRoutesIntegrationSpec
         responseAs[String] should include("FORBIDDEN_PLAN_SOLVE")
       }
 
-      Post(
-        "/api/plans",
-        HttpEntity(
-          ContentTypes.`application/json`,
-          solvePayload("2026-06-01T18:00:00Z", "2026-06-01T08:00:00Z")
+      val _ =
+        Post(
+          "/api/plans",
+          HttpEntity(
+            ContentTypes.`application/json`,
+            solvePayload("2026-06-01T18:00:00Z", "2026-06-01T08:00:00Z")
+          )
         )
-      )
-        .withHeaders(authHeader.get) ~> routes.routes ~> check {
-        status shouldBe StatusCodes.BadRequest
-        responseAs[String] should include("INVALID_PLANNING_WINDOW")
-      }
+          .withHeaders(authHeader.get) ~> routes.routes ~> check {
+          status shouldBe StatusCodes.BadRequest
+          responseAs[String] should include("INVALID_PLANNING_WINDOW")
+        }
     }
   }
 

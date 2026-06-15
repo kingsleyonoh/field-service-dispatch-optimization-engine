@@ -2,6 +2,7 @@ package replay
 
 import akka.http.scaladsl.model.{ContentTypes, HttpEntity, HttpResponse, StatusCodes}
 import akka.http.scaladsl.server.Directives.*
+import akka.http.scaladsl.model.headers.RawHeader
 import akka.http.scaladsl.server.Route
 import api.ErrorResponses
 import app.AppConfig
@@ -19,12 +20,24 @@ class ReplayRoutes(config: AppConfig, db: Connection) {
   private val authRoutes = AuthRoutes(config, db)
 
   val routes: Route = pathPrefix("api" / "replays") {
-    optionalHeaderValueByName("X-API-Key") { apiKey =>
-      optionalHeaderValueByName("Authorization") { authorization =>
-        pathEndOrSingleSlash {
-          post { entity(as[String]) { body => complete(runReplay(apiKey, authorization, body)) } }
-        } ~ path(JavaUUID) { replayId =>
-          get { complete(getReplay(apiKey, authorization, replayId)) }
+    optionalCookie("dispatch_session") { session =>
+      optionalHeaderValueByName("X-API-Key") { apiKey =>
+        optionalHeaderValueByName("Authorization") { authorization =>
+          val effectiveAuthorization =
+            authorization.orElse(session.map(cookie => s"Bearer ${cookie.value}"))
+          pathEndOrSingleSlash {
+            post {
+              entity(as[String]) { body =>
+                complete(runReplay(apiKey, effectiveAuthorization, body))
+              }
+            }
+          } ~ pathPrefix(JavaUUID) { replayId =>
+            pathEndOrSingleSlash {
+              get { complete(getReplay(apiKey, effectiveAuthorization, replayId)) }
+            } ~ path("export") {
+              get { complete(exportReplay(apiKey, effectiveAuthorization, replayId)) }
+            }
+          }
         }
       }
     }
@@ -74,7 +87,37 @@ class ReplayRoutes(config: AppConfig, db: Connection) {
       authenticated =>
         if (!Policies.can(authenticated.principal.role, PolicyAction.Read, DispatchResource.Plans))
           ErrorResponses.json("FORBIDDEN_REPLAY_READ", "Role may not read replay reports", 403)
-        else replayJson(UUID.fromString(authenticated.tenant.id), replayId)
+        else
+          replayPayload(UUID.fromString(authenticated.tenant.id), replayId)
+            .fold(identity, value => jsonResponse(StatusCodes.OK.intValue, value))
+    )
+
+  private def exportReplay(
+      apiKey: Option[String],
+      authorization: Option[String],
+      replayId: UUID
+  ): HttpResponse = authRoutes
+    .resolve(apiKey, authorization)
+    .fold(
+      identity,
+      authenticated =>
+        if (!Policies.can(authenticated.principal.role, PolicyAction.Read, DispatchResource.Plans))
+          ErrorResponses.json("FORBIDDEN_REPLAY_READ", "Role may not read replay reports", 403)
+        else
+          replayPayload(UUID.fromString(authenticated.tenant.id), replayId).fold(
+            identity,
+            value =>
+              HttpResponse(
+                status = StatusCodes.OK,
+                headers = List(
+                  RawHeader(
+                    "Content-Disposition",
+                    s"attachment; filename=\"replay-$replayId.json\""
+                  )
+                ),
+                entity = HttpEntity(ContentTypes.`application/json`, SnapshotCodec.render(value))
+              )
+          )
     )
 
   private def parseWindow(body: String): Either[String, PlanningWindow] = for {
@@ -114,7 +157,10 @@ class ReplayRoutes(config: AppConfig, db: Connection) {
     } finally statement.close()
   }
 
-  private def replayJson(tenantId: UUID, replayId: UUID): HttpResponse = {
+  private def replayPayload(
+      tenantId: UUID,
+      replayId: UUID
+  ): Either[HttpResponse, JsonValue.JsObject] = {
     val statement = db.prepareStatement(
       """select id, status, input_snapshot::text as report, metrics::text as metrics, created_at
         |from replay_runs where tenant_id = ? and id = ?""".stripMargin
@@ -123,10 +169,9 @@ class ReplayRoutes(config: AppConfig, db: Connection) {
       statement.setObject(1, tenantId)
       statement.setObject(2, replayId)
       val rows = statement.executeQuery()
-      if (!rows.next()) ErrorResponses.json("REPLAY_NOT_FOUND", "Replay was not found", 404)
+      if (!rows.next()) Left(ErrorResponses.json("REPLAY_NOT_FOUND", "Replay was not found", 404))
       else
-        jsonResponse(
-          StatusCodes.OK.intValue,
+        Right(
           JsonValue.obj(
             "replay_id" -> JsonValue.JsString(rows.getObject("id", classOf[UUID]).toString),
             "status" -> JsonValue.JsString(rows.getString("status")),

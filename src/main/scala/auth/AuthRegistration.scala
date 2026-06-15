@@ -42,10 +42,20 @@ private[auth] object AuthRegistration {
     }
   }
 
-  private def registrationFields(body: String): Map[String, Option[String]] =
-    requiredFields
+  private def registrationFields(body: String): Map[String, Option[String]] = {
+    val supplied = requiredFields
       .map(key => key -> SimpleJson.field(body, key).map(_.trim).filter(_.nonEmpty))
       .toMap
+    val displayName = supplied("display_name").orElse(supplied("tenant_name"))
+    supplied ++ Map(
+      "legal_name" -> supplied("legal_name").orElse(displayName.map(name => s"$name Ltd")),
+      "full_legal_name" -> supplied("full_legal_name").orElse(
+        displayName.map(name => s"$name Limited")
+      ),
+      "contact_email" -> supplied("contact_email").orElse(supplied("admin_email")),
+      "timezone" -> supplied("timezone").orElse(Some("UTC"))
+    )
+  }
 
   private def createTenantAndAdmin(
       db: Connection,

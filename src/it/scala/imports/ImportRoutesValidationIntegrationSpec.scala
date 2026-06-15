@@ -106,7 +106,7 @@ class ImportRoutesValidationIntegrationSpec
         "/api/imports/skills",
         "code,name\nlimit_one,Limit One\nlimit_two,Limit Two\n"
       ) { body =>
-        status shouldBe StatusCodes.ContentTooLarge
+        status.intValue shouldBe 413
         body should include("IMPORT_TOO_MANY_ROWS")
         body should include("maximum import rows is 1")
       }
@@ -118,7 +118,7 @@ class ImportRoutesValidationIntegrationSpec
         "/api/imports/skills",
         HttpEntity(ContentTypes.`text/csv(UTF-8)`, "code,name\noversized,Oversized Body\n")
       ).withHeaders(authHeader.get) ~> bodyLimitedRoutes.routes ~> check {
-        status shouldBe StatusCodes.ContentTooLarge
+        status.intValue shouldBe 413
       }
       countRowsByCode("skills", "oversized") shouldBe 0
     }

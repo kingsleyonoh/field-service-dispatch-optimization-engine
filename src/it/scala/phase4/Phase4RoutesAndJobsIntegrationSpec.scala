@@ -46,11 +46,12 @@ class Phase4RoutesAndJobsIntegrationSpec
         }
 
         val auditorToken = insertUserAndJwt("auditor")
-        Post("/api/replays", HttpEntity(ContentTypes.`application/json`, solvePayload()))
-          .withHeaders(Authorization(OAuth2BearerToken(auditorToken))) ~> route ~> check {
-          status shouldBe StatusCodes.Forbidden
-          responseAs[String] should include("FORBIDDEN_REPLAY_RUN")
-        }
+        val _ =
+          Post("/api/replays", HttpEntity(ContentTypes.`application/json`, solvePayload()))
+            .withHeaders(Authorization(OAuth2BearerToken(auditorToken))) ~> route ~> check {
+            status shouldBe StatusCodes.Forbidden
+            responseAs[String] should include("FORBIDDEN_REPLAY_RUN")
+          }
     }
 
     "publish outbox retries without blocking accepted plans and dead-letter repeated auth failures" in withRoutes {
@@ -67,11 +68,12 @@ class Phase4RoutesAndJobsIntegrationSpec
           BackgroundJobs.publishOutboxEvents(connection.get, tenantId.get, hubEnabled = true)
 
         result.deadLettered should be >= 1
-        Post(s"/api/plans/$planId/accept", HttpEntity(ContentTypes.`application/json`, "{}"))
-          .withHeaders(authHeader.get) ~> routes.routes ~> check {
-          status shouldBe StatusCodes.OK
-          responseAs[String] should include("accepted")
-        }
+        val _ =
+          Post(s"/api/plans/$planId/accept", HttpEntity(ContentTypes.`application/json`, "{}"))
+            .withHeaders(authHeader.get) ~> routes.routes ~> check {
+            status shouldBe StatusCodes.OK
+            responseAs[String] should include("accepted")
+          }
     }
 
     "scan SLA risk, mark stale plans, and poll workflow statuses without external services" in withRoutes {
@@ -101,7 +103,7 @@ class Phase4RoutesAndJobsIntegrationSpec
 
         sla.createdEvents should be >= 1
         stale.stalePlans should contain(planId)
-        workflow.localFallbackApprovals should contain(approvalId)
+        val _ = workflow.localFallbackApprovals should contain(approvalId)
     }
 
     "expose health, db readiness, metrics, and optional integration readiness warnings" in withRoutes {
@@ -125,11 +127,12 @@ class Phase4RoutesAndJobsIntegrationSpec
           responseAs[String] should include("warnings")
           responseAs[String] should include("notification_hub_unverified")
         }
-        Get("/metrics") ~> route ~> check {
-          status shouldBe StatusCodes.OK
-          responseAs[String] should include("dispatch_solve_duration_seconds")
-          responseAs[String] should include("replay_duration_seconds")
-        }
+        val _ =
+          Get("/metrics") ~> route ~> check {
+            status shouldBe StatusCodes.OK
+            responseAs[String] should include("dispatch_solve_duration_seconds")
+            responseAs[String] should include("replay_duration_seconds")
+          }
     }
   }
 

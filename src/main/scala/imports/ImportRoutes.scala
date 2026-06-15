@@ -22,7 +22,7 @@ class ImportRoutes(config: AppConfig, db: Connection) {
           ErrorResponses.json(
             "IMPORT_BODY_TOO_LARGE",
             s"CSV import body exceeds maximum bytes ${config.imports.maxBodyBytes}",
-            StatusCodes.ContentTooLarge.intValue
+            413
           )
         )
     }
@@ -74,7 +74,7 @@ class ImportRoutes(config: AppConfig, db: Connection) {
               ErrorResponses.json(
                 "IMPORT_TOO_MANY_ROWS",
                 s"CSV import exceeds maximum import rows is ${config.imports.maxRows}",
-                StatusCodes.ContentTooLarge.intValue
+                413
               )
             else {
               val result = CsvImportService.importCsv(db, authenticated, kind, s"$kind.csv", body)

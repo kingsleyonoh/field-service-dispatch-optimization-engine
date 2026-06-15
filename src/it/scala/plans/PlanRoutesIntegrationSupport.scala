@@ -164,7 +164,8 @@ object PlanRoutesIntegrationSupport {
         "DATABASE_URL" -> jdbcUrl,
         "REDIS_URL" -> "redis://127.0.0.1:1",
         "SELF_REGISTRATION_ENABLED" -> "true",
-        "SOLVER_TIMEOUT_SECONDS" -> "7"
+        "SOLVER_TIMEOUT_SECONDS" -> "7",
+        "WORKFLOW_ENGINE_API_KEY" -> "local-workflow-test-key"
       )
     )
     .toOption

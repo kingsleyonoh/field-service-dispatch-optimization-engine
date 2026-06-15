@@ -6,6 +6,19 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 class SecuritySpec extends AnyWordSpec with Matchers {
+  "SimpleJson form parsing" should {
+    "parse numeric fields from URL-encoded UI form bodies" in {
+      SimpleJson.longField(
+        "duration_minutes=75&max_daily_minutes=420",
+        "duration_minutes"
+      ) shouldBe Some(75L)
+      SimpleJson.longField(
+        "duration_minutes=75&max_daily_minutes=420",
+        "max_daily_minutes"
+      ) shouldBe Some(420L)
+    }
+  }
+
   "Security JWT handling" should {
     "include and enforce token expiry" in {
       val issuedAt = Instant.parse("2026-05-24T12:00:00Z")

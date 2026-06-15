@@ -14,7 +14,11 @@ class CoverageMatrixCloseOutSpec extends AnyWordSpec with Matchers {
         TenantRole.Admin -> Map(
           DispatchResource.Jobs -> Set(PolicyAction.Read, PolicyAction.Manage),
           DispatchResource.Technicians -> Set(PolicyAction.Read, PolicyAction.Manage),
-          DispatchResource.Plans -> Set(PolicyAction.Read, PolicyAction.Manage),
+          DispatchResource.Plans -> Set(
+            PolicyAction.Read,
+            PolicyAction.Manage,
+            PolicyAction.Approve
+          ),
           DispatchResource.Overrides -> Set(PolicyAction.Read, PolicyAction.Manage),
           DispatchResource.ObjectiveSettings -> Set(PolicyAction.Read, PolicyAction.Manage),
           DispatchResource.AuditLogs -> Set(PolicyAction.Read, PolicyAction.Manage)

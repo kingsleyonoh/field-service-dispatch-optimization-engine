@@ -1,6 +1,6 @@
 package auth
 
-import akka.http.scaladsl.model.{ContentTypes, HttpEntity, StatusCodes}
+import akka.http.scaladsl.model.{ContentTypes, FormData, HttpEntity, StatusCodes}
 import akka.http.scaladsl.testkit.ScalatestRouteTest
 import AuthRoutesIntegrationSupport.*
 import org.scalatest.matchers.should.Matchers
@@ -74,6 +74,46 @@ class AuthRoutesIntegrationSpec
             responseAs[String] should include("Alpha Dispatch")
           }
         }
+    }
+
+    "support browser form registration and login with a session cookie" in withRoutes { routes =>
+      val suffix = UUID.randomUUID()
+      val email = s"browser-admin-$suffix@dispatch.example"
+      Post(
+        "/api/tenants/register",
+        FormData(
+          Map(
+            "tenant_name" -> s"browser-$suffix",
+            "display_name" -> "Browser Dispatch",
+            "admin_name" -> "Browser Admin",
+            "admin_email" -> email,
+            "admin_password" -> "correct horse battery staple",
+            "timezone" -> "Europe/London"
+          )
+        ).toEntity
+      ) ~> routes.routes ~> check {
+        status shouldBe StatusCodes.Created
+        val body = responseAs[String]
+        body should include("Tenant registered")
+        body should include("Browser Dispatch")
+        body should include("api_key")
+      }
+
+      Post(
+        "/api/auth/login",
+        FormData(
+          Map(
+            "email" -> email,
+            "password" -> "correct horse battery staple",
+            "tenant_name" -> s"browser-$suffix"
+          )
+        ).toEntity
+      ) ~> routes.routes ~> check {
+        status shouldBe StatusCodes.SeeOther
+        header("Set-Cookie").map(_.value) shouldBe defined
+        header("Set-Cookie").get.value should include("dispatch_session=")
+        header("Location").map(_.value) shouldBe Some("/")
+      }
     }
 
     "reject disabled registration, duplicate tenants, bad login, and missing tenant credentials" in withRoutes {

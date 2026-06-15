@@ -20,9 +20,9 @@ lazy val root = (project in file("."))
       "-Wvalue-discard"
     ),
     libraryDependencies ++= Seq(
-      ("com.typesafe.akka" %% "akka-actor-typed" % "2.8.8").cross(CrossVersion.for3Use2_13),
-      ("com.typesafe.akka" %% "akka-stream" % "2.8.8").cross(CrossVersion.for3Use2_13),
-      ("com.typesafe.akka" %% "akka-http" % "10.5.3").cross(CrossVersion.for3Use2_13),
+      ("com.typesafe.akka" %% "akka-actor-typed" % "2.6.21").cross(CrossVersion.for3Use2_13),
+      ("com.typesafe.akka" %% "akka-stream" % "2.6.21").cross(CrossVersion.for3Use2_13),
+      ("com.typesafe.akka" %% "akka-http" % "10.2.10").cross(CrossVersion.for3Use2_13),
       "com.typesafe" % "config" % "1.4.3",
       "ch.qos.logback" % "logback-classic" % "1.5.18",
       "org.postgresql" % "postgresql" % "42.7.5",
@@ -31,9 +31,9 @@ lazy val root = (project in file("."))
       "com.google.ortools" % "ortools-java" % "9.11.4210",
       "org.scalatest" %% "scalatest" % "3.2.19" % "test,it",
       "org.scalameta" %% "munit" % "1.1.0" % Test,
-      ("com.typesafe.akka" %% "akka-http-testkit" % "10.5.3" % Test)
+      ("com.typesafe.akka" %% "akka-http-testkit" % "10.2.10" % Test)
         .cross(CrossVersion.for3Use2_13),
-      ("com.typesafe.akka" %% "akka-testkit" % "2.8.8" % Test).cross(CrossVersion.for3Use2_13),
+      ("com.typesafe.akka" %% "akka-testkit" % "2.6.21" % Test).cross(CrossVersion.for3Use2_13),
       "org.testcontainers" % "testcontainers" % "1.20.6",
       "org.testcontainers" % "postgresql" % "1.20.6"
     ),

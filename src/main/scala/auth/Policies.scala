@@ -48,6 +48,8 @@ object Policies {
         resource match {
           case DispatchResource.AuditLogs =>
             action == PolicyAction.Read || action == PolicyAction.Manage
+          case DispatchResource.Plans =>
+            action == PolicyAction.Manage || action == PolicyAction.Read || action == PolicyAction.Approve
           case _ => action == PolicyAction.Manage || action == PolicyAction.Read
         }
       case TenantRole.Dispatcher => dispatcherCan(action, resource)

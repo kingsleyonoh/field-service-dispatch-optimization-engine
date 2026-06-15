@@ -118,17 +118,69 @@ final case class JwtClaims(
 )
 
 object SimpleJson {
-  def field(body: String, key: String): Option[String] = {
-    val pattern = ("\\\"" + java.util.regex.Pattern.quote(
-      key
-    ) + "\\\"\\s*:\\s*\\\"((?:[^\\\"\\\\]|\\\\.)*)\\\"").r
-    pattern.findFirstMatchIn(body).map(m => unescape(m.group(1)))
+  def field(body: String, key: String): Option[String] =
+    jsonField(body, key).orElse(formField(body, key))
+
+  private def jsonField(body: String, key: String): Option[String] = {
+    val marker = "\"" + key + "\""
+    val keyIndex = body.indexOf(marker)
+    if (keyIndex < 0) None
+    else {
+      val colonIndex = body.indexOf(':', keyIndex + marker.length)
+      val quoteIndex = if (colonIndex < 0) -1 else body.indexOf('"', colonIndex + 1)
+      if (quoteIndex < 0) None
+      else {
+        val value = StringBuilder()
+        var index = quoteIndex + 1
+        var escaped = false
+        var done = false
+        while (index < body.length && !done) {
+          val char = body.charAt(index)
+          if (escaped) {
+            value.append(92.toChar).append(char)
+            escaped = false
+          } else if (char == 92.toChar) escaped = true
+          else if (char == '"') done = true
+          else value.append(char)
+          index += 1
+        }
+        Option.when(done)(unescape(value.toString))
+      }
+    }
   }
 
-  def longField(body: String, key: String): Option[Long] = {
-    val pattern = ("\\\"" + java.util.regex.Pattern.quote(key) + "\\\"\\s*:\\s*(-?\\d+)").r
-    pattern.findFirstMatchIn(body).flatMap(m => m.group(1).toLongOption)
-  }
+  private def formField(body: String, key: String): Option[String] =
+    body
+      .split("&")
+      .toVector
+      .flatMap { pair =>
+        pair.split("=", 2).toList match {
+          case rawKey :: rawValue :: Nil => Some(decode(rawKey) -> decode(rawValue))
+          case rawKey :: Nil             => Some(decode(rawKey) -> "")
+          case _                         => None
+        }
+      }
+      .collectFirst { case (`key`, value) => value }
+
+  private def decode(value: String): String =
+    java.net.URLDecoder.decode(value, StandardCharsets.UTF_8)
+
+  def longField(body: String, key: String): Option[Long] =
+    formField(body, key)
+      .flatMap(_.toLongOption)
+      .orElse {
+        val marker = "\"" + key + "\""
+        val keyIndex = body.indexOf(marker)
+        val colonIndex = if (keyIndex < 0) -1 else body.indexOf(':', keyIndex + marker.length)
+        if (colonIndex < 0) None
+        else {
+          val numeric = body
+            .substring(colonIndex + 1)
+            .trim
+            .takeWhile(char => char == '-' || char.isDigit)
+          numeric.toLongOption
+        }
+      }
 
   private def unescape(value: String): String =
     value

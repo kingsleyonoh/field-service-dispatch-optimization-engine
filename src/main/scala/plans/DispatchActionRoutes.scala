@@ -21,48 +21,64 @@ import java.time.Instant
 import java.util.UUID
 import scala.util.Try
 
-class DispatchActionRoutes(db: Connection, authRoutes: AuthRoutes) {
+class DispatchActionRoutes(config: AppConfig, db: Connection, authRoutes: AuthRoutes) {
   val routes: Route = pathPrefix("api") {
     optionalHeaderValueByName("X-API-Key") { apiKey =>
       optionalHeaderValueByName("Authorization") { authorization =>
-        pathPrefix("plans" / JavaUUID) { planId =>
-          path("accept") {
-            post {
-              entity(as[String])(_ =>
-                complete(handlePlanDecision(apiKey, authorization, planId, accept = true))
-              )
-            }
-          } ~ path("reject") {
-            post {
-              entity(as[String])(_ =>
-                complete(handlePlanDecision(apiKey, authorization, planId, accept = false))
-              )
-            }
-          }
-        } ~ pathPrefix("assignments" / JavaUUID) { assignmentId =>
-          path("override") {
-            post {
-              entity(as[String]) { body =>
-                complete(handleOverride(apiKey, authorization, assignmentId, body))
+        optionalHeaderValueByName("X-Workflow-Engine-Token") { workflowToken =>
+          pathPrefix("plans" / JavaUUID) { planId =>
+            path("accept") {
+              post {
+                entity(as[String])(_ =>
+                  complete(handlePlanDecision(apiKey, authorization, planId, accept = true))
+                )
+              }
+            } ~ path("reject") {
+              post {
+                entity(as[String])(_ =>
+                  complete(handlePlanDecision(apiKey, authorization, planId, accept = false))
+                )
               }
             }
-          } ~ path("freeze") {
-            post {
-              entity(as[String]) { body =>
-                complete(handleFreeze(apiKey, authorization, assignmentId, body))
+          } ~ pathPrefix("assignments" / JavaUUID) { assignmentId =>
+            path("override") {
+              post {
+                entity(as[String]) { body =>
+                  complete(handleOverride(apiKey, authorization, assignmentId, body))
+                }
+              }
+            } ~ path("freeze") {
+              post {
+                entity(as[String]) { body =>
+                  complete(handleFreeze(apiKey, authorization, assignmentId, body))
+                }
+              }
+            } ~ path("unfreeze") {
+              post {
+                entity(as[String]) { body =>
+                  complete(handleUnfreeze(apiKey, authorization, assignmentId, body))
+                }
               }
             }
-          }
-        } ~ pathPrefix("approvals" / JavaUUID) { approvalId =>
-          path("decide") {
-            post {
-              entity(as[String]) { body =>
-                complete(handleApprovalDecision(apiKey, authorization, approvalId, body))
+          } ~ pathPrefix("approvals" / JavaUUID) { approvalId =>
+            path("decide") {
+              post {
+                entity(as[String]) { body =>
+                  complete(handleApprovalDecision(apiKey, authorization, approvalId, body))
+                }
+              }
+            } ~ path("callback") {
+              post {
+                entity(as[String]) { body =>
+                  complete(handleApprovalCallback(workflowToken, approvalId, body))
+                }
               }
             }
+          } ~ path("audit") {
+            parameter("reason_code".?) { reasonFilter =>
+              get { complete(handleAudit(apiKey, authorization, reasonFilter)) }
+            }
           }
-        } ~ path("audit") {
-          get { complete(handleAudit(apiKey, authorization)) }
         }
       }
     }
@@ -84,10 +100,21 @@ class DispatchActionRoutes(db: Connection, authRoutes: AuthRoutes) {
           ) {
             val code = if accept then "FORBIDDEN_PLAN_ACCEPT" else "FORBIDDEN_PLAN_REJECT"
             ErrorResponses.json(code, "Role may not accept or reject dispatch plans", 403)
-          } else mutatePlanDecision(UUID.fromString(authenticated.tenant.id), planId, accept)
+          } else
+            mutatePlanDecision(
+              UUID.fromString(authenticated.tenant.id),
+              planId,
+              accept,
+              auditUserId(authenticated)
+            )
       )
 
-  private def mutatePlanDecision(tenantId: UUID, planId: UUID, accept: Boolean): HttpResponse = {
+  private def mutatePlanDecision(
+      tenantId: UUID,
+      planId: UUID,
+      accept: Boolean,
+      auditUser: Option[UUID]
+  ): HttpResponse = {
     val current = scalarString(
       "select status from dispatch_plans where tenant_id = ? and id = ?",
       tenantId,
@@ -100,6 +127,8 @@ class DispatchActionRoutes(db: Connection, authRoutes: AuthRoutes) {
       case Some(_) =>
         val newPlanStatus = if accept then "accepted" else "rejected"
         val newAssignmentStatus = if accept then "accepted" else "rejected"
+        val previousAssignments =
+          auditUser.map(_ => assignmentStatesForPlan(tenantId, planId)).getOrElse(Vector.empty)
         val changed = executeUpdate(
           "update assignments set status = ?, lock_version = lock_version + 1, updated_at = now() where tenant_id = ? and dispatch_plan_id = ? and status = 'recommended'",
           newAssignmentStatus,
@@ -112,6 +141,22 @@ class DispatchActionRoutes(db: Connection, authRoutes: AuthRoutes) {
           tenantId,
           planId
         )
+        auditUser.foreach { userId =>
+          val event = if accept then "plan_decision_accepted" else "plan_decision_rejected"
+          previousAssignments.foreach { previous =>
+            assignmentState(tenantId, previous.assignmentId).foreach { updated =>
+              insertOverride(
+                tenantId,
+                previous.assignmentId,
+                userId,
+                "other",
+                event,
+                previous.json(event),
+                updated.json(event)
+              )
+            }
+          }
+        }
         jsonResponse(
           StatusCodes.OK.intValue,
           JsonValue.obj(
@@ -122,6 +167,28 @@ class DispatchActionRoutes(db: Connection, authRoutes: AuthRoutes) {
           )
         )
     }
+  }
+
+  private def auditUserId(authenticated: AuthenticatedTenant): Option[UUID] =
+    Option.when(isJwtUser(authenticated))(UUID.fromString(authenticated.principal.userId))
+
+  private def assignmentStatesForPlan(
+      tenantId: UUID,
+      planId: UUID
+  ): Vector[AssignmentAuditState] = {
+    val statement = db.prepareStatement(
+      "select id from assignments where tenant_id = ? and dispatch_plan_id = ? and status = 'recommended' order by id"
+    )
+    try {
+      statement.setObject(1, tenantId)
+      statement.setObject(2, planId)
+      val rows = statement.executeQuery()
+      Iterator
+        .continually(rows)
+        .takeWhile(_.next())
+        .flatMap(row => assignmentState(tenantId, row.getObject("id", classOf[UUID])))
+        .toVector
+    } finally statement.close()
   }
 
   private def handleOverride(
@@ -241,6 +308,34 @@ class DispatchActionRoutes(db: Connection, authRoutes: AuthRoutes) {
         )
     }
 
+  private def handleUnfreeze(
+      apiKey: Option[String],
+      authorization: Option[String],
+      assignmentId: UUID,
+      body: String
+  ): HttpResponse =
+    withAuditedMutationUser(apiKey, authorization, DispatchResource.Jobs, PolicyAction.Manage) {
+      authenticated =>
+        val parsed = for {
+          reason <- requiredField(body, "reason_code").flatMap(validateReason)
+          note <- requiredField(body, "note")
+          expected <- expectedVersion(body)
+        } yield (reason, note, expected)
+        parsed.fold(
+          message => ErrorResponses.json("INVALID_UNFREEZE_REQUEST", message, 400),
+          (reason, note, expected) =>
+            mutateFreeze(
+              UUID.fromString(authenticated.tenant.id),
+              UUID.fromString(authenticated.principal.userId),
+              assignmentId,
+              freeze = false,
+              reason,
+              note,
+              expected
+            )
+        )
+    }
+
   private def mutateFreeze(
       tenantId: UUID,
       userId: UUID,
@@ -308,6 +403,54 @@ class DispatchActionRoutes(db: Connection, authRoutes: AuthRoutes) {
             )
           )
         }
+    }
+
+  private def handleApprovalCallback(
+      workflowToken: Option[String],
+      approvalId: UUID,
+      body: String
+  ): HttpResponse =
+    validateWorkflowCallbackToken(workflowToken).fold(
+      identity,
+      _ => {
+        val decision = SimpleJson.field(body, "decision").map(_.trim).getOrElse("")
+        val note = SimpleJson.field(body, "note").map(_.trim).getOrElse("")
+        if (!Set("approved", "rejected").contains(decision) || note.isEmpty)
+          ErrorResponses.json(
+            "INVALID_APPROVAL_DECISION",
+            "decision approved/rejected and note are required",
+            400
+          )
+        else
+          approvalTenant(approvalId) match {
+            case None => ErrorResponses.json("APPROVAL_NOT_FOUND", "Approval was not found", 404)
+            case Some(tenantId) =>
+              workflowAuditUser(tenantId) match {
+                case None =>
+                  ErrorResponses.json(
+                    "WORKFLOW_CALLBACK_AUDIT_USER_REQUIRED",
+                    "Workflow callback requires an active supervisor or admin audit user",
+                    409
+                  )
+                case Some(userId) => decideApproval(tenantId, userId, approvalId, decision, note)
+              }
+          }
+      }
+    )
+
+  private def validateWorkflowCallbackToken(
+      workflowToken: Option[String]
+  ): Either[HttpResponse, Unit] =
+    config.workflowEngine.apiKey.filter(_.nonEmpty) match {
+      case Some(expected) if workflowToken.exists(_ == expected) => Right(())
+      case _ =>
+        Left(
+          ErrorResponses.json(
+            "WORKFLOW_CALLBACK_TOKEN_REQUIRED",
+            "Workflow callback requires X-Workflow-Engine-Token",
+            401
+          )
+        )
     }
 
   private def handleApprovalDecision(
@@ -408,7 +551,11 @@ class DispatchActionRoutes(db: Connection, authRoutes: AuthRoutes) {
         )
     }
 
-  private def handleAudit(apiKey: Option[String], authorization: Option[String]): HttpResponse =
+  private def handleAudit(
+      apiKey: Option[String],
+      authorization: Option[String],
+      reasonFilter: Option[String]
+  ): HttpResponse =
     authRoutes
       .resolve(apiKey, authorization)
       .fold(
@@ -419,17 +566,21 @@ class DispatchActionRoutes(db: Connection, authRoutes: AuthRoutes) {
               .can(authenticated.principal.role, PolicyAction.Read, DispatchResource.AuditLogs)
           )
             ErrorResponses.json("FORBIDDEN_AUDIT_READ", "Role may not read audit logs", 403)
-          else auditTimeline(UUID.fromString(authenticated.tenant.id))
+          else auditTimeline(UUID.fromString(authenticated.tenant.id), reasonFilter)
       )
 
-  private def auditTimeline(tenantId: UUID): HttpResponse = {
+  private def auditTimeline(tenantId: UUID, reasonFilter: Option[String]): HttpResponse = {
+    val trimmedReason = reasonFilter.map(_.trim).filter(_.nonEmpty)
     val statement = db.prepareStatement(
       """select o.id, o.assignment_id, o.reason_code, o.note, o.previous_state::text, o.new_state::text, o.created_at,
         |a.dispatch_plan_id from overrides o join assignments a on a.tenant_id = o.tenant_id and a.id = o.assignment_id
-        |where o.tenant_id = ? order by o.created_at desc, o.id""".stripMargin
+        |where o.tenant_id = ?""".stripMargin +
+        trimmedReason.map(_ => " and o.reason_code = ?").getOrElse("") +
+        " order by o.created_at desc, o.id"
     )
     try {
       statement.setObject(1, tenantId)
+      trimmedReason.foreach(statement.setString(2, _))
       val rows = statement.executeQuery()
       val items = Iterator
         .continually(rows)
@@ -568,6 +719,27 @@ class DispatchActionRoutes(db: Connection, authRoutes: AuthRoutes) {
     } finally statement.close()
   }
 
+  private def approvalTenant(approvalId: UUID): Option[UUID] = {
+    val statement = db.prepareStatement("select tenant_id from approvals where id = ?")
+    try {
+      statement.setObject(1, approvalId)
+      val rows = statement.executeQuery()
+      Option.when(rows.next())(rows.getObject("tenant_id", classOf[UUID]))
+    } finally statement.close()
+  }
+
+  private def workflowAuditUser(tenantId: UUID): Option[UUID] = {
+    val statement = db.prepareStatement(
+      """select id from users where tenant_id = ? and is_active = true and role in ('supervisor', 'admin')
+        |order by case role when 'supervisor' then 0 else 1 end, created_at, id limit 1""".stripMargin
+    )
+    try {
+      statement.setObject(1, tenantId)
+      val rows = statement.executeQuery()
+      Option.when(rows.next())(rows.getObject("id", classOf[UUID]))
+    } finally statement.close()
+  }
+
   private def insertOverride(
       tenantId: UUID,
       assignmentId: UUID,
@@ -682,5 +854,5 @@ final case class AssignmentAuditState(
 
 object DispatchActionRoutes {
   def apply(config: AppConfig, db: Connection, authRoutes: AuthRoutes): DispatchActionRoutes =
-    new DispatchActionRoutes(db, authRoutes)
+    new DispatchActionRoutes(config, db, authRoutes)
 }
