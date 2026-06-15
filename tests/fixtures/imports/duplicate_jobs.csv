@@ -1,0 +1,3 @@
+external_ref,job_type,priority,status,lat,lng,duration_minutes,sla_due_at,required_skills
+JOB-DUP,repair,high,ready,51.510000,-0.110000,60,2026-05-25T10:00:00Z,electrical
+JOB-DUP,repair,high,ready,51.520000,-0.120000,45,2026-05-25T11:00:00Z,electrical

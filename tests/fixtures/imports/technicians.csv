@@ -1,0 +1,5 @@
+tenant_slug,external_ref,name,home_lat,home_lng,max_daily_minutes,overtime_allowed,status
+tenant_acme,TECH-A1,Aisha Khan,51.507400,-0.127800,480,true,active
+tenant_acme,TECH-A2,Mo Patel,51.515000,-0.100000,420,false,active
+tenant_globex,TECH-G1,Ingrid Nilsen,63.430500,10.395100,480,true,active
+tenant_globex,TECH-G2,Jonas Ødegård,63.421000,10.437000,450,false,on_leave

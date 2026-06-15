@@ -1,0 +1,31 @@
+services:
+  app:
+    image: ghcr.io/kingsleyonoh/field-service-dispatch-optimization-engine:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      APP_BASE_URL: https://field-service-dispatch-optimization-engine.kingsleyonoh.com
+      DATABASE_URL: "jdbc:postgresql://postgres:5432/field_dispatch?user=field_dispatch&password=${POSTGRES_PASSWORD}"
+      REDIS_URL: redis://redis:6379
+    ports:
+      - "8080:8080"
+    depends_on:
+      - postgres
+      - redis
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: field_dispatch
+      POSTGRES_USER: field_dispatch
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+volumes:
+  postgres_data:
+  redis_data:

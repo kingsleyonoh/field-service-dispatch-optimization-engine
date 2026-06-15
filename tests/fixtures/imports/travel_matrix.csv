@@ -1,0 +1,5 @@
+tenant_slug,origin_key,destination_key,travel_minutes,distance_km,source,observed_at
+tenant_acme,TECH-A1,JOB-A1,18,6.40,csv,2026-05-24T08:00:00Z
+tenant_acme,TECH-A2,JOB-A2,22,8.10,csv,2026-05-24T08:00:00Z
+tenant_globex,TECH-G1,JOB-G1,16,5.30,csv,2026-05-24T08:00:00Z
+tenant_globex,TECH-G2,JOB-G2,28,10.20,csv,2026-05-24T08:00:00Z

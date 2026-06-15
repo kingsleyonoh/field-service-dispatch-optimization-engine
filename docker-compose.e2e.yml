@@ -1,0 +1,27 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: field-dispatch-e2e-postgres
+    environment:
+      POSTGRES_DB: field_dispatch
+      POSTGRES_USER: field_dispatch
+      POSTGRES_PASSWORD: field_dispatch
+    ports:
+      - "127.0.0.1:${FIELD_DISPATCH_E2E_POSTGRES_PORT:-56543}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U field_dispatch -d field_dispatch"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    container_name: field-dispatch-e2e-redis
+    command: ["redis-server", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:${FIELD_DISPATCH_E2E_REDIS_PORT:-56379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20

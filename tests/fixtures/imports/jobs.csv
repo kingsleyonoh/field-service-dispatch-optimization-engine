@@ -1,0 +1,5 @@
+tenant_slug,external_ref,job_type,priority,status,lat,lng,duration_minutes,sla_due_at,required_skills
+tenant_acme,JOB-A1,repair,high,ready,51.509000,-0.118000,90,2026-05-25T10:00:00Z,electrical|hvac
+tenant_acme,JOB-A2,emergency_callout,emergency,ready,51.520000,-0.090000,60,2026-05-24T14:00:00Z,electrical|emergency_response
+tenant_globex,JOB-G1,install,normal,ready,63.432000,10.410000,180,2026-05-25T12:00:00Z,electrical|solar
+tenant_globex,JOB-G2,inspection,low,draft,63.440000,10.420000,45,2026-05-26T09:00:00Z,solar

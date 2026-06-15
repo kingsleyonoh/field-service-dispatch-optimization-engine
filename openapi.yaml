@@ -1,0 +1,110 @@
+openapi: 3.1.0
+info:
+  title: Field Service Dispatch Optimization Engine API
+  version: 0.1.0
+paths:
+  /api/tenants/register:
+    post:
+      summary: Self-service tenant and first admin registration
+      responses: { '200': { description: OK } }
+  /tenants/me:
+    get:
+      summary: Current tenant profile and identity fields
+      responses: { '200': { description: OK } }
+  /api/auth/login:
+    post:
+      summary: User login
+      responses: { '200': { description: OK } }
+  /api/imports/{kind}:
+    post:
+      summary: Import technicians, skills, technician skills, jobs, or travel matrix CSV
+      parameters:
+        - in: path
+          name: kind
+          required: true
+          schema: { type: string, enum: [technicians, skills, technician_skills, jobs, travel_matrix] }
+      responses: { '202': { description: Queued/imported } }
+  /api/imports/{id}:
+    get:
+      summary: Import status and error report
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses: { '200': { description: OK } }
+  /api/jobs:
+    get:
+      summary: List jobs
+      responses: { '200': { description: OK } }
+  /api/jobs/{id}:
+    patch:
+      summary: Edit job fields or freeze state
+      responses: { '200': { description: OK } }
+  /api/technicians:
+    get:
+      summary: List technicians
+      responses: { '200': { description: OK } }
+  /api/technicians/{id}:
+    patch:
+      summary: Edit technician capacity or status
+      responses: { '200': { description: OK } }
+  /api/plans:
+    get:
+      summary: List dispatch plans
+      responses: { '200': { description: OK } }
+    post:
+      summary: Queue or solve a dispatch plan
+      responses: { '202': { description: Queued } }
+  /api/plans/{id}:
+    get:
+      summary: Plan detail and explanations
+      responses: { '200': { description: OK } }
+  /api/plans/{id}/accept:
+    post:
+      summary: Accept all acceptable assignments
+      responses: { '200': { description: OK } }
+  /api/plans/{id}/reject:
+    post:
+      summary: Reject plan
+      responses: { '200': { description: OK } }
+  /api/assignments/{id}/override:
+    post:
+      summary: Manual assignment override
+      responses: { '200': { description: OK } }
+  /api/assignments/{id}/freeze:
+    post:
+      summary: Freeze assignment for replanning
+      responses: { '200': { description: OK } }
+  /api/approvals/{id}/decide:
+    post:
+      summary: Local approval decision
+      responses: { '200': { description: OK } }
+  /api/approvals/{id}/callback:
+    post:
+      summary: Optional approval callback endpoint
+      responses: { '202': { description: Accepted } }
+  /api/replays:
+    post:
+      summary: Start replay benchmark
+      responses: { '202': { description: Queued } }
+  /api/replays/{id}:
+    get:
+      summary: Replay status/report
+      responses: { '200': { description: OK } }
+  /api/audit:
+    get:
+      summary: Audit log
+      responses: { '200': { description: OK } }
+  /health:
+    get:
+      summary: Process health
+      responses: { '200': { description: OK } }
+  /health/db:
+    get:
+      summary: Database health
+      responses: { '200': { description: OK } }
+  /health/ready:
+    get:
+      summary: Readiness including optional integration warnings
+      responses: { '200': { description: OK } }

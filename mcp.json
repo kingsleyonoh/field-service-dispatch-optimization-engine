@@ -1,0 +1,14 @@
+{
+  "name": "field-service-dispatch-optimization-engine",
+  "description": "MCP stubs for dispatch optimization API operations",
+  "tools": [
+    { "name": "register_tenant", "method": "POST", "path": "/api/tenants/register" },
+    { "name": "login", "method": "POST", "path": "/api/auth/login" },
+    { "name": "import_jobs", "method": "POST", "path": "/api/imports/jobs" },
+    { "name": "create_plan", "method": "POST", "path": "/api/plans" },
+    { "name": "get_plan", "method": "GET", "path": "/api/plans/{id}" },
+    { "name": "override_assignment", "method": "POST", "path": "/api/assignments/{id}/override" },
+    { "name": "start_replay", "method": "POST", "path": "/api/replays" },
+    { "name": "get_audit", "method": "GET", "path": "/api/audit" }
+  ]
+}

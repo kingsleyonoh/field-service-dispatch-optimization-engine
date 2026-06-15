@@ -1,0 +1,17 @@
+.git
+.env
+.env.*
+!.env.example
+target/
+.project/
+.bloop/
+.metals/
+.scala-build/
+node_modules/
+playwright-report/
+test-results/
+.yolo/worktrees/
+.yolo/pi-sessions/
+.yolo/subagent-runs/
+tools/klevar-yolo-runtime/node_modules/
+tools/klevar-yolo-runtime/dist/

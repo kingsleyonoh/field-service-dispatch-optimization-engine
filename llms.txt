@@ -1,0 +1,21 @@
+# Field Service Dispatch Optimization Engine
+
+Repository: https://github.com/kingsleyonoh/field-service-dispatch-optimization-engine
+
+A multi-tenant dispatch optimization system for field-service operators assigning technicians to jobs under skill, geography, SLA, travel-time, overtime, and churn constraints.
+
+## Architecture
+Scala 3 + Akka HTTP + PostgreSQL 16 + Redis + OR-Tools Java binding behind `SolverAdapter`. UI uses Twirl templates and HTMX.
+
+## Install
+1. Copy `.env.example` to `.env`.
+2. Run `docker compose up -d postgres redis`.
+3. Run `sbt test`.
+4. Run `sbt runMain app.Setup`.
+5. Run `sbt run`.
+
+## API Surface
+Tenant/auth, CSV imports, jobs, technicians, plans, assignments, approvals, replays, audit, and health endpoints are defined in `openapi.yaml`.
+
+## Integrations
+Optional Notification Hub via `POST /api/events`; optional Workflow Automation Engine via manual workflow trigger/status poll. Core product works without either integration.

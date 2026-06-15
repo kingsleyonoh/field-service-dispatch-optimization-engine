@@ -1,0 +1,3 @@
+origin_key,destination_key,travel_minutes,distance_km,source,observed_at
+TECH-1,JOB-1,22,7.50,csv,2026-05-24T09:00:00Z
+JOB-1,TECH-1,24,7.50,csv,2026-05-24T09:05:00Z
