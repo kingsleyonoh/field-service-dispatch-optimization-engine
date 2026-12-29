@@ -4,13 +4,14 @@ import akka.http.scaladsl.model.{ContentTypes, HttpEntity, HttpResponse, StatusC
 import akka.http.scaladsl.model.headers.Location
 import akka.http.scaladsl.server.Directives.*
 import akka.http.scaladsl.server.Route
-import app.AppConfig
+import api.RequestGuards
+import app.{AppConfig, BlockingExecutionContext}
 import auth.{AuthenticatedTenant, AuthRoutes, Policies, PolicyAction, DispatchResource, SimpleJson}
 import constraints.PlanningWindow
 import imports.CsvImportService
 import json.JsonValue
 import plans.{PlanRepository, PlanService}
-import replay.{ReplayService}
+import replay.ReplayService
 
 import java.sql.{Connection, Timestamp}
 import java.time.Instant
@@ -23,8 +24,11 @@ class UiRoutes(config: AppConfig, db: Connection) {
 
   private val authenticatedRoutes: Route =
     optionalCookie("dispatch_session") { session =>
-      val auth = session.map(cookie => authRoutes.resolve(None, Some(s"Bearer ${cookie.value}")))
-      auth match {
+      onSuccess(
+        BlockingExecutionContext.run(
+          session.map(cookie => authRoutes.resolve(None, Some(s"Bearer ${cookie.value}")))
+        )
+      ) {
         case Some(Right(user)) => userRoutes(user)
         case _                 => loginRequiredRoutes
       }
@@ -32,68 +36,142 @@ class UiRoutes(config: AppConfig, db: Connection) {
 
   private def userRoutes(user: AuthenticatedTenant): Route =
     pathEndOrSingleSlash {
-      get { parameter("notice".?) { notice => complete(html(board(user, notice))) } }
+      get {
+        parameter("notice".?) { notice =>
+          complete(BlockingExecutionContext.run(html(board(user, notice))))
+        }
+      }
     } ~
       path("jobs") {
-        get { parameter("notice".?) { notice => complete(html(jobsPage(user, notice))) } }
+        get {
+          parameter("notice".?) { notice =>
+            complete(BlockingExecutionContext.run(html(jobsPage(user, notice))))
+          }
+        }
       } ~
       path("technicians") {
-        get { parameter("notice".?) { notice => complete(html(techniciansPage(user, notice))) } }
+        get {
+          parameter("notice".?) { notice =>
+            complete(BlockingExecutionContext.run(html(techniciansPage(user, notice))))
+          }
+        }
       } ~
       path("plans" / JavaUUID) { id =>
-        get { parameter("notice".?) { notice => complete(html(planPage(user, id, notice))) } }
+        get {
+          parameter("notice".?) { notice =>
+            complete(BlockingExecutionContext.run(html(planPage(user, id, notice))))
+          }
+        }
       } ~
       path("audit") {
         get {
           parameters("notice".?, "reason_code".?) { (notice, reasonFilter) =>
-            complete(html(auditPage(user, notice, reasonFilter)))
+            complete(BlockingExecutionContext.run(html(auditPage(user, notice, reasonFilter))))
           }
         }
       } ~
       path("approvals") {
-        get { parameter("notice".?) { notice => complete(html(approvalsPage(user, notice))) } }
+        get {
+          parameter("notice".?) { notice =>
+            complete(BlockingExecutionContext.run(html(approvalsPage(user, notice))))
+          }
+        }
       } ~
       path("settings") {
-        get { parameter("notice".?) { notice => complete(html(settingsPage(user, notice))) } }
+        get {
+          parameter("notice".?) { notice =>
+            complete(BlockingExecutionContext.run(html(settingsPage(user, notice))))
+          }
+        }
       } ~
       path("replay") {
-        get { parameter("notice".?) { notice => complete(html(replayPage(user, notice))) } }
+        get {
+          parameter("notice".?) { notice =>
+            complete(BlockingExecutionContext.run(html(replayPage(user, notice))))
+          }
+        }
       } ~
       path("ui" / "imports" / Segment) { kind =>
-        post { entity(as[String]) { body => complete(handleUiImport(user, kind, body)) } }
+        post {
+          RequestGuards.boundedBody(
+            config.imports.maxBodyBytes.toLong,
+            code = "IMPORT_BODY_TOO_LARGE",
+            subject = "CSV import"
+          ) { body =>
+            complete(BlockingExecutionContext.run(handleUiImport(user, kind, body)))
+          }
+        }
       } ~
       path("ui" / "plans" / "solve") {
-        post { entity(as[String]) { body => complete(handleSolve(user, body)) } }
+        post {
+          RequestGuards.boundedBody() { body =>
+            complete(BlockingExecutionContext.run(handleSolve(user, body)))
+          }
+        }
       } ~
       path("ui" / "plans" / JavaUUID / "accept") { id =>
-        post { complete(handlePlanDecision(user, id, accept = true)) }
+        post { complete(BlockingExecutionContext.run(handlePlanDecision(user, id, accept = true))) }
       } ~
       path("ui" / "plans" / JavaUUID / "reject") { id =>
-        post { complete(handlePlanDecision(user, id, accept = false)) }
+        post {
+          complete(BlockingExecutionContext.run(handlePlanDecision(user, id, accept = false)))
+        }
       } ~
       path("ui" / "jobs" / JavaUUID) { id =>
-        post { entity(as[String]) { body => complete(handleJobEdit(user, id, body)) } }
+        post {
+          RequestGuards.boundedBody() { body =>
+            complete(BlockingExecutionContext.run(handleJobEdit(user, id, body)))
+          }
+        }
       } ~
       path("ui" / "technicians" / JavaUUID) { id =>
-        post { entity(as[String]) { body => complete(handleTechnicianEdit(user, id, body)) } }
+        post {
+          RequestGuards.boundedBody() { body =>
+            complete(BlockingExecutionContext.run(handleTechnicianEdit(user, id, body)))
+          }
+        }
       } ~
       path("ui" / "replays") {
-        post { entity(as[String]) { body => complete(handleReplay(user, body)) } }
+        post {
+          RequestGuards.boundedBody() { body =>
+            complete(BlockingExecutionContext.run(handleReplay(user, body)))
+          }
+        }
       } ~
       path("ui" / "settings" / "objective") {
-        post { entity(as[String]) { body => complete(handleSettings(user, body)) } }
+        post {
+          RequestGuards.boundedBody() { body =>
+            complete(BlockingExecutionContext.run(handleSettings(user, body)))
+          }
+        }
       } ~
       path("ui" / "assignments" / JavaUUID / "override") { id =>
-        post { entity(as[String]) { body => complete(handleAssignmentOverride(user, id, body)) } }
+        post {
+          RequestGuards.boundedBody() { body =>
+            complete(BlockingExecutionContext.run(handleAssignmentOverride(user, id, body)))
+          }
+        }
       } ~
       path("ui" / "assignments" / JavaUUID / "freeze") { id =>
-        post { entity(as[String]) { body => complete(handleAssignmentFreeze(user, id, body)) } }
+        post {
+          RequestGuards.boundedBody() { body =>
+            complete(BlockingExecutionContext.run(handleAssignmentFreeze(user, id, body)))
+          }
+        }
       } ~
       path("ui" / "assignments" / JavaUUID / "approval") { id =>
-        post { entity(as[String]) { body => complete(handleApprovalRequest(user, id, body)) } }
+        post {
+          RequestGuards.boundedBody() { body =>
+            complete(BlockingExecutionContext.run(handleApprovalRequest(user, id, body)))
+          }
+        }
       } ~
       path("ui" / "approvals" / JavaUUID / "decide") { id =>
-        post { entity(as[String]) { body => complete(handleApprovalDecision(user, id, body)) } }
+        post {
+          RequestGuards.boundedBody() { body =>
+            complete(BlockingExecutionContext.run(handleApprovalDecision(user, id, body)))
+          }
+        }
       }
 
   private def loginRequiredRoutes: Route =
@@ -113,6 +191,8 @@ class UiRoutes(config: AppConfig, db: Connection) {
       kind: String,
       body: String
   ): HttpResponse = {
+    if (!Set("technicians", "skills", "technician_skills", "jobs", "travel_matrix")(kind))
+      return html(jobsPage(user, Some(s"Unsupported import kind $kind")))
     val targetResource =
       if Set("technicians", "skills", "technician_skills")(kind) then DispatchResource.Technicians
       else DispatchResource.Jobs
@@ -123,6 +203,19 @@ class UiRoutes(config: AppConfig, db: Connection) {
         else jobsPage(user, Some("Role may not import jobs or travel matrix"))
       )
     val csv = SimpleJson.field(body, "csv").getOrElse("")
+    val rowCountExceeded =
+      csv.linesIterator.filter(_.trim.nonEmpty).drop(1).take(config.imports.maxRows + 1).size >
+        config.imports.maxRows
+    if (rowCountExceeded)
+      return html(
+        if targetResource == DispatchResource.Technicians then
+          techniciansPage(
+            user,
+            Some(s"CSV import exceeds maximum import rows ${config.imports.maxRows}")
+          )
+        else
+          jobsPage(user, Some(s"CSV import exceeds maximum import rows ${config.imports.maxRows}"))
+      )
     val result = CsvImportService.importCsv(db, user, kind, s"ui-$kind.csv", csv)
     val target =
       if Set("technicians", "skills", "technician_skills")(kind) then "/technicians" else "/jobs"
@@ -139,7 +232,14 @@ class UiRoutes(config: AppConfig, db: Connection) {
         message => html(board(user, Some(message))),
         window =>
           PlanService
-            .solve(db, user, window, config.solver.timeoutSeconds, config.redisUrl)
+            .solve(
+              db,
+              user,
+              window,
+              config.solver.timeoutSeconds,
+              config.redisUrl,
+              config.solver.maxJobs
+            )
             .fold(
               message => html(board(user, Some(message))),
               solved => redirect(s"/plans/${solved.summary.planId}")
@@ -168,18 +268,12 @@ class UiRoutes(config: AppConfig, db: Connection) {
       tenantId,
       planId
     )
-    assignments.foreach { previous =>
-      assignmentState(tenantId, previous.id).foreach { updated =>
-        insertAudit(
-          tenantId,
-          previous.id,
-          UUID.fromString(user.principal.userId),
-          if accept then "plan_decision_accepted" else "plan_decision_rejected",
-          previous.json(status),
-          updated.json(status)
-        )
-      }
+    val auditNote = if accept then "plan_decision_accepted" else "plan_decision_rejected"
+    val auditRows = assignments.map { previous =>
+      val updated = previous.copy(status = status, lockVersion = previous.lockVersion + 1)
+      (previous.id, previous.json(status), updated.json(status))
     }
+    insertAuditBatch(tenantId, UUID.fromString(user.principal.userId), auditNote, auditRows)
     redirect(s"/plans/$planId?notice=${url(s"Plan $status")}")
   }
 
@@ -220,24 +314,39 @@ class UiRoutes(config: AppConfig, db: Connection) {
     if (!Policies.can(user.principal.role, PolicyAction.Manage, DispatchResource.ObjectiveSettings))
       html(replayPage(user, Some("Role may not run replay benchmarks")))
     else
-      parseWindow(body).fold(
-        message => html(replayPage(user, Some(message))),
-        window => {
-          val bundle = PlanRepository.loadInput(db, user, window)
-          val report = ReplayService.compare(bundle.input, config.solver.timeoutSeconds)
-          val replayId = UUID.randomUUID()
-          execute(
-            "insert into replay_runs (id, tenant_id, status, window_start, window_end, policy, input_snapshot, metrics) values (?, ?, 'completed', ?, ?, 'optimizer', ?::jsonb, ?::jsonb)",
-            replayId,
-            UUID.fromString(user.tenant.id),
-            Timestamp.from(window.start),
-            Timestamp.from(window.end),
-            report.json.render,
-            report.metrics.render
-          )
-          redirect(s"/replay?notice=${url(s"Replay $replayId completed")}")
-        }
-      )
+      parseWindow(body)
+        .flatMap(window =>
+          ReplayService.validateWindow(window, config.solver.replayMaxDays).map(_ => window)
+        )
+        .fold(
+          message => html(replayPage(user, Some(message))),
+          window => {
+            val bundle = PlanRepository.loadInput(db, user, window)
+            if (bundle.input.jobs.size > config.solver.maxJobs)
+              html(
+                replayPage(
+                  user,
+                  Some(
+                    s"Ready jobs (${bundle.input.jobs.size}) exceed maximum solver jobs (${config.solver.maxJobs})"
+                  )
+                )
+              )
+            else {
+              val report = ReplayService.compare(bundle.input, config.solver.timeoutSeconds)
+              val replayId = UUID.randomUUID()
+              execute(
+                "insert into replay_runs (id, tenant_id, status, window_start, window_end, policy, input_snapshot, metrics) values (?, ?, 'completed', ?, ?, 'optimizer', ?::jsonb, ?::jsonb)",
+                replayId,
+                UUID.fromString(user.tenant.id),
+                Timestamp.from(window.start),
+                Timestamp.from(window.end),
+                report.json.render,
+                report.metrics.render
+              )
+              redirect(s"/replay?notice=${url(s"Replay $replayId completed")}")
+            }
+          }
+        )
 
   private def handleSettings(user: AuthenticatedTenant, body: String): HttpResponse = {
     if (!Policies.can(user.principal.role, PolicyAction.Manage, DispatchResource.ObjectiveSettings))
@@ -932,6 +1041,33 @@ class UiRoutes(config: AppConfig, db: Connection) {
       }
     }
   }
+  private def insertAuditBatch(
+      tenantId: UUID,
+      userId: UUID,
+      note: String,
+      rows: Vector[(UUID, JsonValue.JsObject, JsonValue.JsObject)],
+      reasonCode: String = "other"
+  ): Unit = {
+    if (rows.isEmpty) return
+    val st = db.prepareStatement(
+      "insert into overrides (id, tenant_id, assignment_id, user_id, reason_code, note, previous_state, new_state) values (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)"
+    )
+    try {
+      rows.foreach { case (assignmentId, previous, next) =>
+        st.setObject(1, UUID.randomUUID())
+        st.setObject(2, tenantId)
+        st.setObject(3, assignmentId)
+        st.setObject(4, userId)
+        st.setString(5, reasonCode)
+        st.setString(6, note)
+        st.setString(7, previous.render)
+        st.setString(8, next.render)
+        st.addBatch()
+      }
+      val _ = st.executeBatch()
+    } finally st.close()
+  }
+
   private def insertAudit(
       tenantId: UUID,
       assignmentId: UUID,
@@ -1047,10 +1183,15 @@ object UiRoutes {
     chromeStart + """<main class="content"><h1>Field Dispatch Control</h1><p id="login-help">Log in with your tenant user credentials to inspect dispatch plans and audit trails.</p><form method="post" action="/api/auth/login" aria-describedby="login-help"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" required><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required><label for="tenant_name">Tenant name</label><input id="tenant_name" name="tenant_name" type="text"><button accesskey="l">Log in</button></form><a href="/register">Register tenant</a></main>""" + chromeEnd
   private def registerPage: String =
     chromeStart + """<main class="content"><h1>Register tenant</h1><p>Self-registration follows SELF_REGISTRATION_ENABLED and displays the API key once.</p><form method="post" action="/api/tenants/register"><label for="tenant_name">Tenant name</label><input id="tenant_name" name="tenant_name" required><label for="display_name">Display name</label><input id="display_name" name="display_name" required><label for="admin_name">Admin name</label><input id="admin_name" name="admin_name" required><label for="admin_email">Admin email</label><input id="admin_email" name="admin_email" type="email" required><label for="admin_password">Admin password</label><input id="admin_password" name="admin_password" type="password" required><label for="timezone">Timezone</label><input id="timezone" name="timezone" value="UTC" required><button accesskey="r">Register tenant</button></form></main>""" + chromeEnd
-  def loginRequiredPage(title: String): String =
+  def loginRequiredPage(title: String): String = {
+    val safeTitle = escapeHtml(title)
     chromeStart +
-      s"""<div class="shell">$nav<main class="content"><h1>$title</h1><p class="badge" data-state="permission-denied">Please log in to use tenant-scoped operational controls.</p><a class="button" href="/login">Log in</a><table><caption>$title locked until authentication</caption><tbody><tr><th>Permission</th><td>Required</td></tr></tbody></table></main></div>""" +
+      s"""<div class="shell">$nav<main class="content"><h1>$safeTitle</h1><p class="badge" data-state="permission-denied">Please log in to use tenant-scoped operational controls.</p><a class="button" href="/login">Log in</a><table><caption>$safeTitle locked until authentication</caption><tbody><tr><th>Permission</th><td>Required</td></tr></tbody></table></main></div>""" +
       chromeEnd
+  }
+
+  private def escapeHtml(value: String): String =
+    value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
   private def replayScreen: String =
     chromeStart +

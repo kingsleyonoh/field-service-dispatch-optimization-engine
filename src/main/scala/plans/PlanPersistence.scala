@@ -44,10 +44,9 @@ object PlanPersistence {
       traceJson,
       failureReasonFor(result)
     )
-    result.assignments.foreach(insertRecommendedAssignment(db, tenantId, planId, bundle, model, _))
-    result.unscheduled.foreach(insertUnscheduledAssignment(db, tenantId, planId, bundle, model, _))
+    insertAssignmentsBatch(db, tenantId, planId, bundle, model, result)
     insertPlanOutbox(db, tenantId, planId, status, result, tenantSnapshot)
-    result.assignments.filter(slaRisk).foreach(insertSlaRiskOutbox(db, tenantId, planId, bundle, _))
+    insertSlaRiskOutboxBatch(db, tenantId, planId, bundle, result.assignments.filter(slaRisk))
     PersistedPlanSummary(
       planId,
       status,
@@ -91,61 +90,68 @@ object PlanPersistence {
     } finally statement.close()
   }
 
-  private def insertRecommendedAssignment(
+  private def insertAssignmentsBatch(
       db: Connection,
       tenantId: UUID,
       planId: UUID,
       bundle: PlanInputBundle,
       model: ConstraintModel,
-      assignment: SolverAssignment
+      result: SolverResult
   ): Unit = {
-    val jobExternalRef = bundle.jobExternalRefsByStableId(assignment.jobId)
-    val techExternalRef = bundle.technicianExternalRefsByStableId(assignment.technicianId)
-    val explanation =
-      PlanJson.assignmentExplanation(assignment, model, jobExternalRef, techExternalRef)
-    insertAssignment(
-      db,
-      tenantId,
-      planId,
-      bundle.jobIdsByStableId(assignment.jobId),
-      Some(bundle.technicianIdsByStableId(assignment.technicianId)),
-      "recommended",
-      Some(assignment.scheduledStart),
-      Some(assignment.scheduledEnd),
-      assignment.costComponents.get("travel_minutes").map(_.toInt),
-      PlanJson.decimalMap(assignment.costComponents),
-      explanation
+    if (result.assignments.isEmpty && result.unscheduled.isEmpty) return
+    val statement = db.prepareStatement(
+      """insert into assignments (id, tenant_id, dispatch_plan_id, job_id, technician_id, status,
+        |scheduled_start, scheduled_end, travel_minutes, cost_components, explanation)
+        |values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)""".stripMargin
     )
+    try {
+      result.assignments.foreach { assignment =>
+        val jobExternalRef = bundle.jobExternalRefsByStableId(assignment.jobId)
+        val techExternalRef = bundle.technicianExternalRefsByStableId(assignment.technicianId)
+        val explanation =
+          PlanJson.assignmentExplanation(assignment, model, jobExternalRef, techExternalRef)
+        bindAssignmentRow(
+          statement,
+          tenantId,
+          planId,
+          bundle.jobIdsByStableId(assignment.jobId),
+          Some(bundle.technicianIdsByStableId(assignment.technicianId)),
+          "recommended",
+          Some(assignment.scheduledStart),
+          Some(assignment.scheduledEnd),
+          assignment.costComponents.get("travel_minutes").map(_.toInt),
+          PlanJson.decimalMap(assignment.costComponents),
+          explanation
+        )
+        statement.addBatch()
+      }
+      result.unscheduled.foreach { unscheduled =>
+        val explanation = PlanJson.unscheduledExplanation(
+          unscheduled,
+          model,
+          bundle.jobExternalRefsByStableId(unscheduled.jobId)
+        )
+        bindAssignmentRow(
+          statement,
+          tenantId,
+          planId,
+          bundle.jobIdsByStableId(unscheduled.jobId),
+          None,
+          "unscheduled",
+          None,
+          None,
+          None,
+          JsonValue.obj(),
+          explanation
+        )
+        statement.addBatch()
+      }
+      val _ = statement.executeBatch()
+    } finally statement.close()
   }
 
-  private def insertUnscheduledAssignment(
-      db: Connection,
-      tenantId: UUID,
-      planId: UUID,
-      bundle: PlanInputBundle,
-      model: ConstraintModel,
-      unscheduled: SolverUnscheduled
-  ): Unit =
-    insertAssignment(
-      db,
-      tenantId,
-      planId,
-      bundle.jobIdsByStableId(unscheduled.jobId),
-      None,
-      "unscheduled",
-      None,
-      None,
-      None,
-      JsonValue.obj(),
-      PlanJson.unscheduledExplanation(
-        unscheduled,
-        model,
-        bundle.jobExternalRefsByStableId(unscheduled.jobId)
-      )
-    )
-
-  private def insertAssignment(
-      db: Connection,
+  private def bindAssignmentRow(
+      statement: java.sql.PreparedStatement,
       tenantId: UUID,
       planId: UUID,
       jobId: UUID,
@@ -157,29 +163,21 @@ object PlanPersistence {
       costComponents: JsonValue.JsObject,
       explanation: JsonValue.JsObject
   ): Unit = {
-    val statement = db.prepareStatement(
-      """insert into assignments (id, tenant_id, dispatch_plan_id, job_id, technician_id, status,
-        |scheduled_start, scheduled_end, travel_minutes, cost_components, explanation)
-        |values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)""".stripMargin
+    statement.setObject(1, UUID.randomUUID())
+    statement.setObject(2, tenantId)
+    statement.setObject(3, planId)
+    statement.setObject(4, jobId)
+    technicianId.fold(statement.setObject(5, null))(statement.setObject(5, _))
+    statement.setString(6, status)
+    start.fold(statement.setTimestamp(7, null))(instant =>
+      statement.setTimestamp(7, Timestamp.from(instant))
     )
-    try {
-      statement.setObject(1, UUID.randomUUID())
-      statement.setObject(2, tenantId)
-      statement.setObject(3, planId)
-      statement.setObject(4, jobId)
-      technicianId.fold(statement.setObject(5, null))(statement.setObject(5, _))
-      statement.setString(6, status)
-      start.fold(statement.setTimestamp(7, null))(instant =>
-        statement.setTimestamp(7, Timestamp.from(instant))
-      )
-      end.fold(statement.setTimestamp(8, null))(instant =>
-        statement.setTimestamp(8, Timestamp.from(instant))
-      )
-      travelMinutes.fold(statement.setObject(9, null))(minutes => statement.setInt(9, minutes))
-      statement.setString(10, costComponents.render)
-      statement.setString(11, explanation.render)
-      val _ = statement.executeUpdate()
-    } finally statement.close()
+    end.fold(statement.setTimestamp(8, null))(instant =>
+      statement.setTimestamp(8, Timestamp.from(instant))
+    )
+    travelMinutes.fold(statement.setObject(9, null))(minutes => statement.setInt(9, minutes))
+    statement.setString(10, costComponents.render)
+    statement.setString(11, explanation.render)
   }
 
   private def insertPlanOutbox(
@@ -215,29 +213,39 @@ object PlanPersistence {
     )
   }
 
-  private def insertSlaRiskOutbox(
+  private def insertSlaRiskOutboxBatch(
       db: Connection,
       tenantId: UUID,
       planId: UUID,
       bundle: PlanInputBundle,
-      assignment: SolverAssignment
-  ): Unit =
-    insertOutbox(
-      db,
-      tenantId,
-      "dispatch.sla_at_risk",
-      s"dispatch.sla_at_risk-$planId-${assignment.jobId}",
-      JsonValue.obj(
-        "tenant_id" -> JsonValue.JsString(tenantId.toString),
-        "plan_id" -> JsonValue.JsString(planId.toString),
-        "job_external_ref" -> JsonValue.JsString(
-          bundle.jobExternalRefsByStableId(assignment.jobId)
-        ),
-        "sla_lateness_minutes" -> JsonValue.JsNumber(
-          assignment.costComponents.getOrElse("sla_lateness_minutes", BigDecimal(0))
-        )
-      )
+      assignments: Seq[SolverAssignment]
+  ): Unit = {
+    if (assignments.isEmpty) return
+    val statement = db.prepareStatement(
+      "insert into outbox_events (id, tenant_id, event_type, event_id, status, payload) values (?, ?, ?, ?, 'pending', ?::jsonb) on conflict (tenant_id, event_id) do nothing"
     )
+    try {
+      assignments.foreach { assignment =>
+        val payload = JsonValue.obj(
+          "tenant_id" -> JsonValue.JsString(tenantId.toString),
+          "plan_id" -> JsonValue.JsString(planId.toString),
+          "job_external_ref" -> JsonValue.JsString(
+            bundle.jobExternalRefsByStableId(assignment.jobId)
+          ),
+          "sla_lateness_minutes" -> JsonValue.JsNumber(
+            assignment.costComponents.getOrElse("sla_lateness_minutes", BigDecimal(0))
+          )
+        )
+        statement.setObject(1, UUID.randomUUID())
+        statement.setObject(2, tenantId)
+        statement.setString(3, "dispatch.sla_at_risk")
+        statement.setString(4, s"dispatch.sla_at_risk-$planId-${assignment.jobId}")
+        statement.setString(5, payload.render)
+        statement.addBatch()
+      }
+      val _ = statement.executeBatch()
+    } finally statement.close()
+  }
 
   private def insertOutbox(
       db: Connection,

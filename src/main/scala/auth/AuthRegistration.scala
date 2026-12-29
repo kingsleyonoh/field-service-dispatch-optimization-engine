@@ -6,7 +6,9 @@ import app.AppConfig
 import json.JsonValue
 
 import java.sql.{Connection, SQLException}
+import java.time.ZoneId
 import java.util.UUID
+import scala.util.Try
 
 private[auth] object AuthRegistration {
   private val requiredFields = Seq(
@@ -38,7 +40,11 @@ private[auth] object AuthRegistration {
     fields.collectFirst { case (key, None) => key } match {
       case Some(missing) =>
         ErrorResponses.json("INVALID_REGISTRATION", s"Missing required field $missing", 400)
-      case None => createTenantAndAdmin(db, config, fields, jsonResponse)
+      case None =>
+        val timezone = fields("timezone").get
+        if (Try(ZoneId.of(timezone)).isFailure)
+          ErrorResponses.json("INVALID_REGISTRATION", "timezone must be a valid IANA zone ID", 400)
+        else createTenantAndAdmin(db, config, fields, jsonResponse)
     }
   }
 
@@ -68,9 +74,12 @@ private[auth] object AuthRegistration {
     val apiKey = Security.newApiKey()
     val apiKeyHash = Security.apiKeyHash(apiKey, config.apiKeyPepper)
     val passwordHash = Security.passwordHash(fields("admin_password").get)
+    val previousAutoCommit = db.getAutoCommit
     try {
+      db.setAutoCommit(false)
       insertTenant(db, tenantId, apiKeyHash, fields)
       insertAdminUser(db, userId, tenantId, passwordHash, fields)
+      db.commit()
       jsonResponse(
         StatusCodes.Created.intValue,
         JsonValue.obj(
@@ -81,8 +90,12 @@ private[auth] object AuthRegistration {
       )
     } catch {
       case error: SQLException if error.getSQLState == "23505" =>
+        Try(db.rollback())
         ErrorResponses.json("TENANT_EXISTS", "Tenant name or administrator already exists", 409)
-    }
+      case error: Exception =>
+        Try(db.rollback())
+        throw error
+    } finally db.setAutoCommit(previousAutoCommit)
   }
 
   private def insertTenant(

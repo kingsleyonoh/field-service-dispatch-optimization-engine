@@ -75,6 +75,18 @@ object AppConfig {
         "NOTIFICATION_HUB_API_KEY"
       )
       _ <- requiredWhenEnabled(appEnv, runtime.workflowEnabled, values, "WORKFLOW_ENGINE_API_KEY")
+      notificationHub = notificationHubConfig(values, runtime.notificationEnabled)
+      workflowEngine = workflowEngineConfig(values, runtime.workflowEnabled)
+      _ <- validHttpUrlWhenEnabled(
+        notificationHub.enabled,
+        "NOTIFICATION_HUB_URL",
+        notificationHub.url
+      )
+      _ <- validHttpUrlWhenEnabled(
+        workflowEngine.enabled,
+        "WORKFLOW_ENGINE_URL",
+        workflowEngine.url
+      )
     } yield AppConfig(
       appEnv = appEnv,
       baseUrl = values.getOrElse("APP_BASE_URL", "http://localhost:8080"),
@@ -87,8 +99,8 @@ object AppConfig {
       redisUrl = redisUrl,
       solver = runtime.solver,
       imports = runtime.imports,
-      notificationHub = notificationHubConfig(values, runtime.notificationEnabled),
-      workflowEngine = workflowEngineConfig(values, runtime.workflowEnabled)
+      notificationHub = notificationHub,
+      workflowEngine = workflowEngine
     )
 
   private def parsedRuntime(values: Map[String, String]): Either[String, ParsedRuntime] =
@@ -102,11 +114,15 @@ object AppConfig {
 
   private def solverConfig(values: Map[String, String]): Either[String, SolverConfig] =
     for {
-      solverTimeout <- int(values, "SOLVER_TIMEOUT_SECONDS", 90)
-      replanTimeout <- int(values, "REPLAN_TIMEOUT_SECONDS", 30)
-      maxSolverJobs <- int(values, "MAX_SOLVER_JOBS", 500)
-      replayMaxDays <- int(values, "REPLAY_MAX_DAYS", 31)
-      highCostThreshold <- decimal(values, "HIGH_COST_REPLAN_THRESHOLD", BigDecimal("100.00"))
+      solverTimeout <- positiveInt(values, "SOLVER_TIMEOUT_SECONDS", 90)
+      replanTimeout <- positiveInt(values, "REPLAN_TIMEOUT_SECONDS", 30)
+      maxSolverJobs <- positiveInt(values, "MAX_SOLVER_JOBS", 500)
+      replayMaxDays <- positiveInt(values, "REPLAY_MAX_DAYS", 31)
+      highCostThreshold <- nonNegativeDecimal(
+        values,
+        "HIGH_COST_REPLAN_THRESHOLD",
+        BigDecimal("100.00")
+      )
     } yield SolverConfig(
       solverTimeout,
       replanTimeout,

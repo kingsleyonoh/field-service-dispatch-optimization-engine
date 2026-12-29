@@ -3,8 +3,8 @@ package plans
 import akka.http.scaladsl.model.{ContentTypes, HttpEntity, HttpResponse, StatusCodes}
 import akka.http.scaladsl.server.Directives.*
 import akka.http.scaladsl.server.Route
-import api.ErrorResponses
-import app.AppConfig
+import api.{ErrorResponses, RequestGuards}
+import app.{AppConfig, BlockingExecutionContext}
 import auth.{
   AuthenticatedTenant,
   AuthRoutes,
@@ -16,6 +16,8 @@ import auth.{
 }
 import json.{JsonValue, SnapshotCodec}
 
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.sql.{Connection, PreparedStatement, Timestamp}
 import java.time.Instant
 import java.util.UUID
@@ -29,54 +31,86 @@ class DispatchActionRoutes(config: AppConfig, db: Connection, authRoutes: AuthRo
           pathPrefix("plans" / JavaUUID) { planId =>
             path("accept") {
               post {
-                entity(as[String])(_ =>
-                  complete(handlePlanDecision(apiKey, authorization, planId, accept = true))
+                RequestGuards.boundedBody()(_ =>
+                  complete(
+                    BlockingExecutionContext.run(
+                      handlePlanDecision(apiKey, authorization, planId, accept = true)
+                    )
+                  )
                 )
               }
             } ~ path("reject") {
               post {
-                entity(as[String])(_ =>
-                  complete(handlePlanDecision(apiKey, authorization, planId, accept = false))
+                RequestGuards.boundedBody()(_ =>
+                  complete(
+                    BlockingExecutionContext.run(
+                      handlePlanDecision(apiKey, authorization, planId, accept = false)
+                    )
+                  )
                 )
               }
             }
           } ~ pathPrefix("assignments" / JavaUUID) { assignmentId =>
             path("override") {
               post {
-                entity(as[String]) { body =>
-                  complete(handleOverride(apiKey, authorization, assignmentId, body))
+                RequestGuards.boundedBody() { body =>
+                  complete(
+                    BlockingExecutionContext.run(
+                      handleOverride(apiKey, authorization, assignmentId, body)
+                    )
+                  )
                 }
               }
             } ~ path("freeze") {
               post {
-                entity(as[String]) { body =>
-                  complete(handleFreeze(apiKey, authorization, assignmentId, body))
+                RequestGuards.boundedBody() { body =>
+                  complete(
+                    BlockingExecutionContext.run(
+                      handleFreeze(apiKey, authorization, assignmentId, body)
+                    )
+                  )
                 }
               }
             } ~ path("unfreeze") {
               post {
-                entity(as[String]) { body =>
-                  complete(handleUnfreeze(apiKey, authorization, assignmentId, body))
+                RequestGuards.boundedBody() { body =>
+                  complete(
+                    BlockingExecutionContext.run(
+                      handleUnfreeze(apiKey, authorization, assignmentId, body)
+                    )
+                  )
                 }
               }
             }
           } ~ pathPrefix("approvals" / JavaUUID) { approvalId =>
             path("decide") {
               post {
-                entity(as[String]) { body =>
-                  complete(handleApprovalDecision(apiKey, authorization, approvalId, body))
+                RequestGuards.boundedBody() { body =>
+                  complete(
+                    BlockingExecutionContext.run(
+                      handleApprovalDecision(apiKey, authorization, approvalId, body)
+                    )
+                  )
                 }
               }
             } ~ path("callback") {
               post {
-                entity(as[String]) { body =>
-                  complete(handleApprovalCallback(workflowToken, approvalId, body))
+                RequestGuards.boundedBody() { body =>
+                  complete(
+                    BlockingExecutionContext.run(
+                      handleApprovalCallback(workflowToken, approvalId, body)
+                    )
+                  )
                 }
               }
             }
           } ~ path("audit") {
             parameter("reason_code".?) { reasonFilter =>
-              get { complete(handleAudit(apiKey, authorization, reasonFilter)) }
+              get {
+                complete(
+                  BlockingExecutionContext.run(handleAudit(apiKey, authorization, reasonFilter))
+                )
+              }
             }
           }
         }
@@ -143,19 +177,14 @@ class DispatchActionRoutes(config: AppConfig, db: Connection, authRoutes: AuthRo
         )
         auditUser.foreach { userId =>
           val event = if accept then "plan_decision_accepted" else "plan_decision_rejected"
-          previousAssignments.foreach { previous =>
-            assignmentState(tenantId, previous.assignmentId).foreach { updated =>
-              insertOverride(
-                tenantId,
-                previous.assignmentId,
-                userId,
-                "other",
-                event,
-                previous.json(event),
-                updated.json(event)
-              )
-            }
+          val auditRows = previousAssignments.map { previous =>
+            val updated = previous.copy(
+              status = newAssignmentStatus,
+              lockVersion = previous.lockVersion + 1
+            )
+            (previous.assignmentId, previous.json(event), updated.json(event))
           }
+          insertOverridesBatch(tenantId, userId, "other", event, auditRows)
         }
         jsonResponse(
           StatusCodes.OK.intValue,
@@ -177,7 +206,13 @@ class DispatchActionRoutes(config: AppConfig, db: Connection, authRoutes: AuthRo
       planId: UUID
   ): Vector[AssignmentAuditState] = {
     val statement = db.prepareStatement(
-      "select id from assignments where tenant_id = ? and dispatch_plan_id = ? and status = 'recommended' order by id"
+      """select a.id, a.dispatch_plan_id, a.job_id, a.technician_id, a.status, a.scheduled_start, a.scheduled_end,
+        |a.travel_minutes, a.cost_components::text, a.explanation::text, a.lock_version,
+        |j.external_ref as job_ref, t.external_ref as tech_ref
+        |from assignments a join jobs j on j.tenant_id = a.tenant_id and j.id = a.job_id
+        |left join technicians t on t.tenant_id = a.tenant_id and t.id = a.technician_id
+        |where a.tenant_id = ? and a.dispatch_plan_id = ? and a.status = 'recommended'
+        |order by a.id""".stripMargin
     )
     try {
       statement.setObject(1, tenantId)
@@ -186,7 +221,7 @@ class DispatchActionRoutes(config: AppConfig, db: Connection, authRoutes: AuthRo
       Iterator
         .continually(rows)
         .takeWhile(_.next())
-        .flatMap(row => assignmentState(tenantId, row.getObject("id", classOf[UUID])))
+        .map(assignmentAuditStateFromRow)
         .toVector
     } finally statement.close()
   }
@@ -441,17 +476,33 @@ class DispatchActionRoutes(config: AppConfig, db: Connection, authRoutes: AuthRo
   private def validateWorkflowCallbackToken(
       workflowToken: Option[String]
   ): Either[HttpResponse, Unit] =
-    config.workflowEngine.apiKey.filter(_.nonEmpty) match {
-      case Some(expected) if workflowToken.exists(_ == expected) => Right(())
-      case _ =>
-        Left(
-          ErrorResponses.json(
-            "WORKFLOW_CALLBACK_TOKEN_REQUIRED",
-            "Workflow callback requires X-Workflow-Engine-Token",
-            401
-          )
+    if (!config.workflowEngine.enabled)
+      Left(
+        ErrorResponses.json(
+          "WORKFLOW_ENGINE_DISABLED",
+          "Workflow engine integration is disabled",
+          403
         )
-    }
+      )
+    else
+      config.workflowEngine.apiKey.filter(_.nonEmpty) match {
+        case Some(expected)
+            if workflowToken.exists(token =>
+              MessageDigest.isEqual(
+                token.getBytes(StandardCharsets.UTF_8),
+                expected.getBytes(StandardCharsets.UTF_8)
+              )
+            ) =>
+          Right(())
+        case _ =>
+          Left(
+            ErrorResponses.json(
+              "WORKFLOW_CALLBACK_TOKEN_REQUIRED",
+              "Workflow callback requires X-Workflow-Engine-Token",
+              401
+            )
+          )
+      }
 
   private def handleApprovalDecision(
       apiKey: Option[String],
@@ -672,26 +723,26 @@ class DispatchActionRoutes(config: AppConfig, db: Connection, authRoutes: AuthRo
       statement.setObject(1, tenantId)
       statement.setObject(2, assignmentId)
       val row = statement.executeQuery()
-      Option.when(row.next())(
-        AssignmentAuditState(
-          assignmentId = row.getObject("id", classOf[UUID]),
-          planId = row.getObject("dispatch_plan_id", classOf[UUID]),
-          jobId = row.getObject("job_id", classOf[UUID]),
-          technicianId = Option(row.getObject("technician_id", classOf[UUID])),
-          jobExternalRef = row.getString("job_ref"),
-          technicianExternalRef = Option(row.getString("tech_ref")),
-          status = row.getString("status"),
-          scheduledStart = Option(row.getTimestamp("scheduled_start")).map(_.toInstant),
-          scheduledEnd = Option(row.getTimestamp("scheduled_end")).map(_.toInstant),
-          travelMinutes =
-            Option(row.getObject("travel_minutes")).map(_.asInstanceOf[Integer].intValue),
-          costComponents = row.getString("cost_components"),
-          explanation = row.getString("explanation"),
-          lockVersion = row.getLong("lock_version")
-        )
-      )
+      Option.when(row.next())(assignmentAuditStateFromRow(row))
     } finally statement.close()
   }
+
+  private def assignmentAuditStateFromRow(row: java.sql.ResultSet): AssignmentAuditState =
+    AssignmentAuditState(
+      assignmentId = row.getObject("id", classOf[UUID]),
+      planId = row.getObject("dispatch_plan_id", classOf[UUID]),
+      jobId = row.getObject("job_id", classOf[UUID]),
+      technicianId = Option(row.getObject("technician_id", classOf[UUID])),
+      jobExternalRef = row.getString("job_ref"),
+      technicianExternalRef = Option(row.getString("tech_ref")),
+      status = row.getString("status"),
+      scheduledStart = Option(row.getTimestamp("scheduled_start")).map(_.toInstant),
+      scheduledEnd = Option(row.getTimestamp("scheduled_end")).map(_.toInstant),
+      travelMinutes = Option(row.getObject("travel_minutes")).map(_.asInstanceOf[Integer].intValue),
+      costComponents = row.getString("cost_components"),
+      explanation = row.getString("explanation"),
+      lockVersion = row.getLong("lock_version")
+    )
 
   private def technicianIdByRef(tenantId: UUID, ref: String): Option[UUID] = {
     val statement = db.prepareStatement(
@@ -737,6 +788,38 @@ class DispatchActionRoutes(config: AppConfig, db: Connection, authRoutes: AuthRo
       statement.setObject(1, tenantId)
       val rows = statement.executeQuery()
       Option.when(rows.next())(rows.getObject("id", classOf[UUID]))
+    } finally statement.close()
+  }
+
+  private def insertOverridesBatch(
+      tenantId: UUID,
+      userId: UUID,
+      reason: String,
+      note: String,
+      rows: Vector[(UUID, JsonValue.JsObject, JsonValue.JsObject)]
+  ): Unit = {
+    if (rows.isEmpty) return
+    val statement = db.prepareStatement(
+      "insert into overrides (id, tenant_id, assignment_id, user_id, reason_code, note, previous_state, new_state) values (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)"
+    )
+    try {
+      rows.foreach { case (assignmentId, previous, next) =>
+        bind(
+          statement,
+          Seq(
+            UUID.randomUUID(),
+            tenantId,
+            assignmentId,
+            userId,
+            reason,
+            note,
+            previous.render,
+            next.render
+          )
+        )
+        statement.addBatch()
+      }
+      val _ = statement.executeBatch()
     } finally statement.close()
   }
 

@@ -3,8 +3,8 @@ package plans
 import akka.http.scaladsl.model.{ContentTypes, HttpEntity, HttpResponse, StatusCodes}
 import akka.http.scaladsl.server.Directives.*
 import akka.http.scaladsl.server.Route
-import api.ErrorResponses
-import app.AppConfig
+import api.{ErrorResponses, RequestGuards}
+import app.{AppConfig, BlockingExecutionContext}
 import auth.{AuthRoutes, DispatchResource, Policies, PolicyAction, SimpleJson}
 import constraints.PlanningWindow
 import json.{JsonValue, SnapshotCodec}
@@ -22,12 +22,16 @@ class PlanRoutes(config: AppConfig, db: Connection) {
       optionalHeaderValueByName("Authorization") { authorization =>
         pathEndOrSingleSlash {
           post {
-            entity(as[String]) { body => complete(handleSolve(apiKey, authorization, body)) }
+            RequestGuards.boundedBody() { body =>
+              complete(BlockingExecutionContext.run(handleSolve(apiKey, authorization, body)))
+            }
           } ~
-            get { complete(handleList(apiKey, authorization)) }
+            get { complete(BlockingExecutionContext.run(handleList(apiKey, authorization))) }
         } ~
           path(JavaUUID) { planId =>
-            get { complete(handleDetail(apiKey, authorization, planId)) }
+            get {
+              complete(BlockingExecutionContext.run(handleDetail(apiKey, authorization, planId)))
+            }
           }
       }
     }
@@ -52,9 +56,25 @@ class PlanRoutes(config: AppConfig, db: Connection) {
               message => ErrorResponses.json("INVALID_PLANNING_WINDOW", message, 400),
               window =>
                 PlanService
-                  .solve(db, authenticated, window, config.solver.timeoutSeconds, config.redisUrl)
+                  .solve(
+                    db,
+                    authenticated,
+                    window,
+                    config.solver.timeoutSeconds,
+                    config.redisUrl,
+                    config.solver.maxJobs
+                  )
                   .fold(
-                    message => ErrorResponses.json("PLAN_SOLVE_FAILED", message, 500),
+                    {
+                      case message if message.startsWith("SOLVER_JOB_LIMIT_EXCEEDED") =>
+                        ErrorResponses.json("SOLVER_JOB_LIMIT_EXCEEDED", message, 413)
+                      case _ =>
+                        ErrorResponses.json(
+                          "PLAN_SOLVE_FAILED",
+                          "Dispatch plan solve failed due to an internal error",
+                          500
+                        )
+                    },
                     response => jsonResponse(StatusCodes.Created.intValue, solveJson(response))
                   )
             )

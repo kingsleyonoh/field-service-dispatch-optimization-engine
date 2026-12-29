@@ -2,9 +2,9 @@ package imports
 
 import akka.http.scaladsl.model.{ContentTypes, HttpEntity, HttpResponse, StatusCodes}
 import akka.http.scaladsl.server.Directives.*
-import akka.http.scaladsl.server.{MalformedRequestContentRejection, RejectionHandler, Route}
-import api.ErrorResponses
-import app.AppConfig
+import akka.http.scaladsl.server.Route
+import api.{ErrorResponses, RequestGuards}
+import app.{AppConfig, BlockingExecutionContext}
 import auth.{AuthRoutes, DispatchResource, Policies, PolicyAction}
 import json.{JsonValue, SnapshotCodec}
 
@@ -14,43 +14,31 @@ import scala.util.Try
 
 class ImportRoutes(config: AppConfig, db: Connection) {
   private val authRoutes = AuthRoutes(config, db)
-  private val importRejectionHandler = RejectionHandler
-    .newBuilder()
-    .handle {
-      case MalformedRequestContentRejection(message, _) if message.contains("size limit") =>
-        complete(
-          ErrorResponses.json(
-            "IMPORT_BODY_TOO_LARGE",
-            s"CSV import body exceeds maximum bytes ${config.imports.maxBodyBytes}",
-            413
-          )
-        )
-    }
-    .result()
-    .withFallback(RejectionHandler.default)
 
   val routes: Route = pathPrefix("api" / "imports") {
-    handleRejections(importRejectionHandler) {
-      path(Segment) { segment =>
-        post {
+    path(Segment) { segment =>
+      post {
+        optionalHeaderValueByName("X-API-Key") { apiKey =>
+          optionalHeaderValueByName("Authorization") { authorization =>
+            RequestGuards.boundedBody(
+              config.imports.maxBodyBytes.toLong,
+              code = "IMPORT_BODY_TOO_LARGE",
+              subject = "CSV import"
+            ) { body =>
+              complete(
+                BlockingExecutionContext.run(handleImport(segment, apiKey, authorization, body))
+              )
+            }
+          }
+        }
+      } ~
+        get {
           optionalHeaderValueByName("X-API-Key") { apiKey =>
             optionalHeaderValueByName("Authorization") { authorization =>
-              withSizeLimit(config.imports.maxBodyBytes.toLong) {
-                entity(as[String]) { body =>
-                  complete(handleImport(segment, apiKey, authorization, body))
-                }
-              }
+              complete(BlockingExecutionContext.run(handleStatus(segment, apiKey, authorization)))
             }
           }
-        } ~
-          get {
-            optionalHeaderValueByName("X-API-Key") { apiKey =>
-              optionalHeaderValueByName("Authorization") { authorization =>
-                complete(handleStatus(segment, apiKey, authorization))
-              }
-            }
-          }
-      }
+        }
     }
   }
 

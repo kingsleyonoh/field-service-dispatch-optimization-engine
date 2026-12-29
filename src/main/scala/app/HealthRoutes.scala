@@ -1,12 +1,15 @@
 package app
 
-import akka.http.scaladsl.model.{ContentTypes, HttpEntity, HttpResponse}
+import akka.http.scaladsl.model.{ContentTypes, HttpEntity, HttpResponse, StatusCodes}
 import akka.http.scaladsl.server.Directives.*
 import akka.http.scaladsl.server.Route
+import org.slf4j.LoggerFactory
 
 import java.sql.Connection
 
 object HealthRoutes {
+  private val logger = LoggerFactory.getLogger(getClass)
+
   val routes: Route = path("health") {
     get {
       complete(
@@ -26,33 +29,49 @@ object HealthRoutes {
       )
     }
   } ~ path("health" / "db") {
-    get { complete(jsonResponse(databaseHealth(db))) }
+    get { complete(BlockingExecutionContext.run(databaseHealthResponse(db))) }
   } ~ path("health" / "ready") {
-    get { complete(jsonResponse(readiness(config, db))) }
+    get { complete(BlockingExecutionContext.run(readinessResponse(config, db))) }
   } ~ path("metrics") {
     get { complete(HttpEntity(ContentTypes.`text/plain(UTF-8)`, metricsText)) }
   }
 
-  private def databaseHealth(db: Connection): String = {
+  private def databaseHealthStatus(db: Connection): (Boolean, String) = {
     val statement = db.prepareStatement("select 1")
     try {
       val rows = statement.executeQuery()
       val ok = rows.next() && rows.getInt(1) == 1
-      s"{\"status\":\"${if ok then "ok" else "failed"}\",\"database\":\"postgres\"}"
+      ok -> s"{\"status\":\"${if ok then "ok" else "failed"}\",\"database\":\"postgres\"}"
     } catch {
       case error: Exception =>
-        s"{\"status\":\"failed\",\"database\":\"postgres\",\"error\":\"${escape(error.getMessage)}\"}"
+        logger.warn("Database health check failed: {}", ErrorSanitizer.sanitizeThrowable(error))
+        false -> "{\"status\":\"failed\",\"database\":\"postgres\",\"error\":\"database_unavailable\"}"
     } finally statement.close()
   }
 
-  private def readiness(config: AppConfig, db: Connection): String = {
-    val dbJson = databaseHealth(db)
+  private def databaseHealthResponse(db: Connection): HttpResponse = {
+    val (ok, body) = databaseHealthStatus(db)
+    HttpResponse(
+      status = if ok then StatusCodes.OK else StatusCodes.ServiceUnavailable,
+      entity = HttpEntity(ContentTypes.`application/json`, body)
+    )
+  }
+
+  private def readinessResponse(config: AppConfig, db: Connection): HttpResponse = {
+    val (ok, dbJson) = databaseHealthStatus(db)
     val warnings = Vector(
       Option.when(config.notificationHub.enabled)("notification_hub_unverified"),
       Option.when(config.workflowEngine.enabled)("workflow_engine_unverified")
     ).flatten
     val warningsJson = warnings.map(warning => s"\"$warning\"").mkString("[", ",", "]")
-    s"{\"status\":\"ready\",\"database\":$dbJson,\"warnings\":$warningsJson}"
+    val overallStatus = if ok then "ready" else "degraded"
+    HttpResponse(
+      status = if ok then StatusCodes.OK else StatusCodes.ServiceUnavailable,
+      entity = HttpEntity(
+        ContentTypes.`application/json`,
+        s"{\"status\":\"$overallStatus\",\"database\":$dbJson,\"warnings\":$warningsJson}"
+      )
+    )
   }
 
   private val metricsText: String =
@@ -71,7 +90,4 @@ object HealthRoutes {
 
   private def jsonResponse(body: String): HttpResponse =
     HttpResponse(entity = HttpEntity(ContentTypes.`application/json`, body))
-
-  private def escape(value: String): String =
-    Option(value).getOrElse("").replace("\\", "\\\\").replace("\"", "\\\"")
 }

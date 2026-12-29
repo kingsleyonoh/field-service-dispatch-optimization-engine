@@ -4,11 +4,11 @@ import akka.http.scaladsl.model.{ContentTypes, HttpEntity, HttpResponse, StatusC
 import akka.http.scaladsl.model.headers.RawHeader
 import akka.http.scaladsl.server.Directives.*
 import akka.http.scaladsl.server.Route
-import app.AppConfig
+import app.{AppConfig, BlockingExecutionContext}
 import auth.{AuthRoutes, DispatchResource, Policies, PolicyAction, SimpleJson}
 import json.{JsonValue, SnapshotCodec}
 
-import java.sql.{Connection, ResultSet}
+import java.sql.{Connection, ResultSet, SQLException}
 import java.util.UUID
 
 class OperationalDataRoutes(config: AppConfig, db: Connection) {
@@ -21,35 +21,65 @@ class OperationalDataRoutes(config: AppConfig, db: Connection) {
           val effectiveAuthorization =
             authorization.orElse(session.map(cookie => s"Bearer ${cookie.value}"))
           pathPrefix("jobs") {
-            pathEndOrSingleSlash { get { complete(listJobs(apiKey, effectiveAuthorization)) } } ~
+            pathEndOrSingleSlash {
+              get {
+                complete(BlockingExecutionContext.run(listJobs(apiKey, effectiveAuthorization)))
+              }
+            } ~
               path(JavaUUID) { jobId =>
                 patch {
-                  entity(as[String]) { body =>
-                    complete(patchJob(apiKey, effectiveAuthorization, jobId, body))
+                  RequestGuards.boundedBody() { body =>
+                    complete(
+                      BlockingExecutionContext.run(
+                        patchJob(apiKey, effectiveAuthorization, jobId, body)
+                      )
+                    )
                   }
                 }
               }
           } ~ pathPrefix("technicians") {
             pathEndOrSingleSlash {
-              get { complete(listTechnicians(apiKey, effectiveAuthorization)) }
+              get {
+                complete(
+                  BlockingExecutionContext.run(listTechnicians(apiKey, effectiveAuthorization))
+                )
+              }
             } ~
               path(JavaUUID) { technicianId =>
                 patch {
-                  entity(as[String]) { body =>
-                    complete(patchTechnician(apiKey, effectiveAuthorization, technicianId, body))
+                  RequestGuards.boundedBody() { body =>
+                    complete(
+                      BlockingExecutionContext.run(
+                        patchTechnician(apiKey, effectiveAuthorization, technicianId, body)
+                      )
+                    )
                   }
                 }
               }
           } ~ path("settings" / "objective") {
-            get { complete(readObjectiveSettings(apiKey, effectiveAuthorization)) } ~
+            get {
+              complete(
+                BlockingExecutionContext.run(readObjectiveSettings(apiKey, effectiveAuthorization))
+              )
+            } ~
               patch {
-                entity(as[String]) { body =>
-                  complete(patchObjectiveSettings(apiKey, effectiveAuthorization, body))
+                RequestGuards.boundedBody() { body =>
+                  complete(
+                    BlockingExecutionContext.run(
+                      patchObjectiveSettings(apiKey, effectiveAuthorization, body)
+                    )
+                  )
                 }
               }
           } ~ path("audit" / "export") {
             parameter("reason_code".?) { reasonFilter =>
-              get { complete(exportAudit(apiKey, effectiveAuthorization, reasonFilter)) }
+              get {
+                complete(
+                  BlockingExecutionContext.run(
+                    exportAudit(apiKey, effectiveAuthorization, reasonFilter)
+                  )
+                )
+              }
             }
           }
         }
@@ -168,17 +198,33 @@ class OperationalDataRoutes(config: AppConfig, db: Connection) {
     withPolicy(apiKey, authorization, PolicyAction.Manage, DispatchResource.ObjectiveSettings) {
       tenantId =>
         val weights = if (body.trim.nonEmpty) body.trim else "{}"
-        executeUpdate(
-          """insert into objective_settings (id, tenant_id, weights) values (?, ?, ?::jsonb)
-          |on conflict (tenant_id) do update set weights = excluded.weights, updated_at = now()""".stripMargin,
-          UUID.randomUUID(),
-          tenantId,
-          weights
-        )
-        jsonResponse(
-          StatusCodes.OK.intValue,
-          JsonValue.obj("weights" -> JsonValue.JsString(weights))
-        )
+        if (!weights.startsWith("{") || !weights.endsWith("}"))
+          ErrorResponses.json(
+            "INVALID_OBJECTIVE_SETTINGS",
+            "Objective settings payload must be a JSON object",
+            400
+          )
+        else
+          try {
+            val _ = executeUpdate(
+              """insert into objective_settings (id, tenant_id, weights) values (?, ?, ?::jsonb)
+              |on conflict (tenant_id) do update set weights = excluded.weights, updated_at = now()""".stripMargin,
+              UUID.randomUUID(),
+              tenantId,
+              weights
+            )
+            jsonResponse(
+              StatusCodes.OK.intValue,
+              JsonValue.obj("weights" -> JsonValue.JsString(weights))
+            )
+          } catch {
+            case error: SQLException if error.getSQLState == "22P02" =>
+              ErrorResponses.json(
+                "INVALID_OBJECTIVE_SETTINGS",
+                "Objective settings payload must be valid JSON",
+                400
+              )
+          }
     }
 
   private def exportAudit(

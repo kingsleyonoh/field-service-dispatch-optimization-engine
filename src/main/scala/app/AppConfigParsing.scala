@@ -61,6 +61,31 @@ object AppConfigParsing {
       .map(raw => Try(BigDecimal(raw)).toEither.left.map(_ => s"$key must be a decimal"))
       .getOrElse(Right(default))
 
+  def nonNegativeDecimal(
+      values: Map[String, String],
+      key: String,
+      default: BigDecimal
+  ): Either[String, BigDecimal] =
+    decimal(values, key, default).flatMap { value =>
+      if (value >= 0) Right(value) else Left(s"$key must be non-negative")
+    }
+
+  def validHttpUrlWhenEnabled(enabled: Boolean, key: String, rawUrl: String): Either[String, Unit] =
+    if (!enabled) Right(())
+    else
+      Try(java.net.URI.create(rawUrl.trim)).toEither.left
+        .map(_ => s"$key must be a valid http or https URL")
+        .flatMap { uri =>
+          val scheme = Option(uri.getScheme).map(_.toLowerCase).getOrElse("")
+          val host = Option(uri.getHost).filter(_.nonEmpty)
+          val userInfo = Option(uri.getUserInfo).filter(_.nonEmpty)
+          if (!Set("http", "https").contains(scheme) || host.isEmpty)
+            Left(s"$key must be a valid http or https URL")
+          else if (userInfo.isDefined)
+            Left(s"$key must not embed credentials in URL")
+          else Right(())
+        }
+
   def bool(values: Map[String, String], key: String, default: Boolean): Either[String, Boolean] =
     values
       .get(key)

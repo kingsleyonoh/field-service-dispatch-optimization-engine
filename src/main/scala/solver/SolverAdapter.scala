@@ -1,5 +1,6 @@
 package solver
 
+import app.ErrorSanitizer
 import com.google.ortools.Loader
 import com.google.ortools.sat.{
   BoolVar,
@@ -48,23 +49,44 @@ final case class DeterministicSolverAdapter() extends SolverAdapter {
   override def solve(model: ConstraintModel, options: SolveOptions): SolverResult = {
     if (options.timeoutSeconds <= 0) return SolverScheduling.timeoutResult(model, options)
 
-    val schedule = model.jobs
-      .sortBy(job => (job.priority.rank, job.externalRef))
-      .foldLeft(SolverScheduling.ScheduleState.empty) { case (state, job) =>
-        SolverScheduling.appendJob(model, state, job)
+    val deadlineNanos =
+      System.nanoTime() + (options.timeoutSeconds.toLong.min(86400L) * 1_000_000_000L)
+    val technicianById = model.technicians.map(technician => technician.id -> technician).toMap
+    val sortedJobs = model.jobs.sortBy(job => (job.priority.rank, job.externalRef))
+
+    var state = SolverScheduling.ScheduleState.empty
+    var timedOut = false
+    val iterator = sortedJobs.iterator
+    while (iterator.hasNext && !timedOut) {
+      val job = iterator.next()
+      if (System.nanoTime() > deadlineNanos) {
+        timedOut = true
+        val remaining = (Iterator.single(job) ++ iterator).map { skipped =>
+          SolverUnscheduled(
+            skipped.id,
+            "solver_timeout",
+            "solver timeout budget was exhausted during deterministic scheduling"
+          )
+        }.toVector
+        state = state.copy(unscheduled = state.unscheduled ++ remaining)
+      } else {
+        state = SolverScheduling.appendJob(model, state, job, technicianById)
       }
+    }
 
     SolverResult(
-      status = SolverScheduling.statusFor(schedule.assignments, schedule.unscheduled),
-      assignments = schedule.assignments,
-      unscheduled = schedule.unscheduled,
-      scoreSummary = SolverScheduling.score(schedule.assignments),
+      status =
+        if (timedOut) SolverStatus.Timeout
+        else SolverScheduling.statusFor(state.assignments, state.unscheduled),
+      assignments = state.assignments,
+      unscheduled = state.unscheduled,
+      scoreSummary = SolverScheduling.score(state.assignments),
       trace = SolverTrace(
         vendor = "deterministic-scala",
         details = Map(
           "interface" -> "solver.SolverAdapter",
           "timeout_seconds" -> options.timeoutSeconds.toString,
-          "timeout_triggered" -> "false",
+          "timeout_triggered" -> timedOut.toString,
           "strategy" -> "deterministic_vendor_neutral_min_cost_sequence",
           "or_tools_invoked" -> "false"
         )
@@ -82,20 +104,33 @@ final case class OrToolsSolverAdapter(fallback: SolverAdapter = DeterministicSol
       Loader.loadNativeLibraries()
       solveWithCpSat(model, options)
     } catch {
+      case error: LinkageError =>
+        fallbackWithTrace(model, options, error)
       case NonFatal(error) =>
-        val fallbackResult = fallback.solve(model, options)
-        fallbackResult.copy(
-          trace = SolverTrace(
-            vendor = fallbackResult.trace.vendor,
-            details = fallbackResult.trace.details ++ Map(
-              "or_tools_invoked" -> "false",
-              "fallback_used" -> "true",
-              "fallback_reason" -> error.getClass.getSimpleName,
-              "fallback_message" -> Option(error.getMessage).getOrElse("")
-            )
+        fallbackWithTrace(model, options, error)
+    }
+  }
+
+  private def fallbackWithTrace(
+      model: ConstraintModel,
+      options: SolveOptions,
+      error: Throwable
+  ): SolverResult = {
+    val fallbackResult = fallback.solve(model, options)
+    fallbackResult.copy(
+      trace = SolverTrace(
+        vendor = fallbackResult.trace.vendor,
+        details = fallbackResult.trace.details ++ Map(
+          "or_tools_invoked" -> "false",
+          "fallback_used" -> "true",
+          "fallback_reason" -> error.getClass.getSimpleName,
+          "fallback_message" -> ErrorSanitizer.sanitizeThrowable(
+            error,
+            fallback = error.getClass.getSimpleName
           )
         )
-    }
+      )
+    )
   }
 
   private def solveWithCpSat(model: ConstraintModel, options: SolveOptions): SolverResult = {
@@ -117,15 +152,18 @@ final case class OrToolsSolverAdapter(fallback: SolverAdapter = DeterministicSol
       }
     }
 
+    val solveStartNanos = System.nanoTime()
     val decisionsByJob = decisions.groupBy(_.job.id)
+    val decisionsByTechnician = decisions.groupBy(_.technician.id)
     sortedJobs.foreach { job =>
-      val vars = decisionsByJob.getOrElse(job.id, Seq.empty).map(_.variable)
+      val jobDecisions = decisionsByJob.getOrElse(job.id, Seq.empty)
+      val vars = jobDecisions.map(_.variable)
       if (vars.nonEmpty) {
         val _ = cp.addLessOrEqual(LinearExpr.sum(linearArgs(vars)), 1)
       }
       model.hardConstraints.frozenAssignments.get(job.id).foreach { technicianId =>
-        decisions
-          .find(decision => decision.job.id == job.id && decision.technician.id == technicianId)
+        jobDecisions
+          .find(_.technician.id == technicianId)
           .foreach(decision => { val _ = cp.addEquality(decision.variable, 1) })
       }
     }
@@ -136,7 +174,7 @@ final case class OrToolsSolverAdapter(fallback: SolverAdapter = DeterministicSol
       .toInt
       .max(0)
     sortedTechnicians.foreach { technician =>
-      val techDecisions = decisions.filter(_.technician.id == technician.id)
+      val techDecisions = decisionsByTechnician.getOrElse(technician.id, Seq.empty)
       if (techDecisions.nonEmpty) {
         val vars = linearArgs(techDecisions.map(_.variable))
         val durations = techDecisions.map(_.job.durationMinutes.toLong).toArray
@@ -167,8 +205,37 @@ final case class OrToolsSolverAdapter(fallback: SolverAdapter = DeterministicSol
       cp.maximize(LinearExpr.weightedSum(vars, coeffs))
     }
 
+    val elapsedSeconds = (System.nanoTime() - solveStartNanos).toDouble / 1_000_000_000.0
+    val remainingSeconds = options.timeoutSeconds.toDouble - elapsedSeconds
+    if (remainingSeconds <= 0.0) {
+      return SolverResult(
+        status = SolverStatus.Timeout,
+        assignments = Seq.empty,
+        unscheduled = sortedJobs.map(job =>
+          SolverUnscheduled(
+            job.id,
+            "solver_timeout",
+            "OR-Tools CP-SAT budget expired before search started"
+          )
+        ),
+        scoreSummary = ScoreSummary(Map.empty, BigDecimal(0)),
+        trace = SolverTrace(
+          vendor = "google-or-tools-cp-sat",
+          details = Map(
+            "or_tools_invoked" -> "true",
+            "fallback_used" -> "false",
+            "timeout_triggered" -> "true",
+            "cp_sat_status" -> "TIMEOUT_BEFORE_SEARCH"
+          )
+        )
+      )
+    }
+
     val solver = new CpSolver()
-    solver.getParameters.setMaxTimeInSeconds(options.timeoutSeconds.toDouble)
+    solver.getParameters
+      .setMaxTimeInSeconds(remainingSeconds.max(0.05))
+      .setNumSearchWorkers(1)
+      .setRandomSeed(42)
     val status = solver.solve(cp)
 
     status match {
@@ -318,8 +385,21 @@ object SolverScheduling {
       )
     )
 
-  def appendJob(model: ConstraintModel, state: ScheduleState, job: ModeledJob): ScheduleState = {
-    val candidates = rankedCandidates(model, state, job)
+  def appendJob(model: ConstraintModel, state: ScheduleState, job: ModeledJob): ScheduleState =
+    appendJob(
+      model,
+      state,
+      job,
+      model.technicians.map(technician => technician.id -> technician).toMap
+    )
+
+  def appendJob(
+      model: ConstraintModel,
+      state: ScheduleState,
+      job: ModeledJob,
+      technicianById: Map[String, ModeledTechnician]
+  ): ScheduleState = {
+    val candidates = rankedCandidates(model, state, job, technicianById)
     val capacityEligible = candidates.filter(candidate =>
       fitsCapacity(candidate.technician, candidate.loadAfterAssignment)
     )
@@ -425,9 +505,9 @@ object SolverScheduling {
   private def rankedCandidates(
       model: ConstraintModel,
       state: ScheduleState,
-      job: ModeledJob
+      job: ModeledJob,
+      technicianById: Map[String, ModeledTechnician]
   ): Seq[Candidate] = {
-    val technicianById = model.technicians.map(technician => technician.id -> technician).toMap
     val hardFrozenTechnician = model.hardConstraints.frozenAssignments.get(job.id)
     val eligibleIds = model.eligibility
       .get(job.id)

@@ -12,10 +12,18 @@ node_modules/
 playwright-report/
 test-results/
 
-# Environment
+# Environment & secrets
 .env
+.env*
 .env.*
 !.env.example
+**/credentials.json
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
 
 # OS/editor
 .DS_Store

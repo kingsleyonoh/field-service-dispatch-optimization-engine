@@ -4,8 +4,8 @@ import akka.http.scaladsl.model.{ContentTypes, HttpEntity, HttpResponse, StatusC
 import akka.http.scaladsl.model.headers.{HttpCookie, Location, `Set-Cookie`}
 import akka.http.scaladsl.server.Directives.*
 import akka.http.scaladsl.server.Route
-import api.ErrorResponses
-import app.AppConfig
+import api.{ErrorResponses, RequestGuards}
+import app.{AppConfig, BlockingExecutionContext}
 import json.{JsonValue, SnapshotCodec}
 
 import java.sql.Connection
@@ -16,15 +16,29 @@ class AuthRoutes(config: AppConfig, db: Connection) {
   val routes: Route =
     pathPrefix("api") {
       path("tenants" / "register") {
-        post { entity(as[String]) { body => complete(register(body)) } }
+        post {
+          RequestGuards.boundedBody() { body =>
+            complete(BlockingExecutionContext.run(register(body)))
+          }
+        }
       } ~
-        path("auth" / "login") { post { entity(as[String]) { body => complete(login(body)) } } }
+        path("auth" / "login") {
+          post {
+            RequestGuards.boundedBody() { body =>
+              complete(BlockingExecutionContext.run(login(body)))
+            }
+          }
+        }
     } ~
       path("tenants" / "me") {
         get {
           optionalHeaderValueByName("X-API-Key") { apiKey =>
             optionalHeaderValueByName("Authorization") { authorization =>
-              complete(resolve(apiKey, authorization).fold(identity, tenantProfile))
+              complete(
+                BlockingExecutionContext.run(
+                  resolve(apiKey, authorization).fold(identity, tenantProfile)
+                )
+              )
             }
           }
         }
@@ -169,7 +183,9 @@ class AuthRoutes(config: AppConfig, db: Connection) {
             name = "dispatch_session",
             value = token,
             path = Some("/"),
-            httpOnly = true
+            secure = config.baseUrl.toLowerCase.startsWith("https://"),
+            httpOnly = true,
+            extension = Some("SameSite=Lax")
           )
         )
       )
@@ -180,10 +196,14 @@ class AuthRoutes(config: AppConfig, db: Connection) {
       status = status,
       entity = HttpEntity(
         ContentTypes.`text/html(UTF-8)`,
-        s"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tenant registered</title></head><body><main><h1>Tenant registered</h1><p>${SnapshotCodec
-            .render(value)}</p><p><a href="/login">Continue to login</a></p></main></body></html>"""
+        s"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tenant registered</title></head><body><main><h1>Tenant registered</h1><p>${escapeHtml(
+            SnapshotCodec.render(value)
+          )}</p><p><a href="/login">Continue to login</a></p></main></body></html>"""
       )
     )
+
+  private def escapeHtml(value: String): String =
+    value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
   private def jsonResponse(status: Int, value: JsonValue): HttpResponse =
     HttpResponse(

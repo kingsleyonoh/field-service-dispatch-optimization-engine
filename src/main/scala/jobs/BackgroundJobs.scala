@@ -1,9 +1,12 @@
 package jobs
 
-import app.WorkflowEngineConfig
+import app.{ErrorSanitizer, WorkflowEngineConfig}
+import json.{JsonValue, SnapshotCodec}
 
+import java.io.{ByteArrayOutputStream, InputStream}
 import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse as JHttpResponse}
+import java.nio.charset.StandardCharsets
 import java.sql.{Connection, Timestamp}
 import java.time.{Duration, Instant}
 import java.util.UUID
@@ -19,10 +22,31 @@ final case class WorkflowPollResult(
 )
 
 object BackgroundJobs {
-  private val httpClient = HttpClient
+  private val ConnectTimeout = Duration.ofSeconds(2)
+  private val RequestTimeout = Duration.ofSeconds(5)
+  private val MaxResponseBytes = 64 * 1024
+
+  val httpClient: HttpClient = HttpClient
     .newBuilder()
-    .connectTimeout(Duration.ofSeconds(2))
+    .connectTimeout(ConnectTimeout)
+    .followRedirects(HttpClient.Redirect.NEVER)
     .build()
+
+  def validateOutboundUrl(rawUrl: String): Either[String, URI] = {
+    val trimmed = Option(rawUrl).map(_.trim).getOrElse("")
+    if (trimmed.isEmpty) Left("outbound_url_missing")
+    else
+      Try(URI.create(trimmed)).toEither.left
+        .map(_ => "invalid_outbound_url")
+        .flatMap { uri =>
+          val scheme = Option(uri.getScheme).map(_.toLowerCase).getOrElse("")
+          val host = Option(uri.getHost).filter(_.nonEmpty)
+          val userInfo = Option(uri.getUserInfo).filter(_.nonEmpty)
+          if (!Set("http", "https").contains(scheme) || host.isEmpty) Left("invalid_outbound_url")
+          else if (userInfo.isDefined) Left("outbound_url_credentials_forbidden")
+          else Right(uri)
+        }
+  }
 
   def publishOutboxEvents(
       db: Connection,
@@ -71,12 +95,12 @@ object BackgroundJobs {
             tenantId,
             row.id
           )
-        case Left(error) if error.startsWith("4") =>
+        case Left(error) if Option(error).exists(_.startsWith("4")) =>
           deadLettered += update(
             db,
             """update outbox_events set status = 'dead_lettered', attempts = attempts + 1,
               |last_error = ?, updated_at = now() where tenant_id = ? and id = ?""".stripMargin,
-            error,
+            ErrorSanitizer.sanitizeMessage(error, Seq(apiKey), "http_client_error"),
             tenantId,
             row.id
           )
@@ -86,7 +110,7 @@ object BackgroundJobs {
             """update outbox_events set status = 'failed', attempts = attempts + 1,
               |next_attempt_at = now() + interval '1 minute', last_error = ?, updated_at = now()
               |where tenant_id = ? and id = ?""".stripMargin,
-            error,
+            ErrorSanitizer.sanitizeMessage(error, Seq(apiKey), "outbox_delivery_failed"),
             tenantId,
             row.id
           )
@@ -123,21 +147,25 @@ object BackgroundJobs {
       hubUrl: String,
       apiKey: String,
       row: OutboxRow
-  ): Either[String, Unit] = Try {
-    val body = s"""{"event_type":"${escapeJson(row.eventType)}","event_id":"${escapeJson(
-        row.eventId
-      )}","payload":${row.payload}}"""
-    val request = HttpRequest
-      .newBuilder(URI.create(s"${hubUrl.stripSuffix("/")}/api/events"))
-      .timeout(Duration.ofSeconds(5))
-      .header("Content-Type", "application/json")
-      .header("X-API-Key", apiKey)
-      .POST(HttpRequest.BodyPublishers.ofString(body))
-      .build()
-    val response = httpClient.send(request, JHttpResponse.BodyHandlers.ofString())
-    if (response.statusCode() / 100 != 2)
-      throw IllegalStateException(response.statusCode().toString)
-  }.toEither.left.map(_.getMessage)
+  ): Either[String, Unit] =
+    validateOutboundUrl(hubUrl).flatMap { baseUri =>
+      val targetUri = URI.create(s"${baseUri.toString.stripSuffix("/")}/api/events")
+      val body = s"""{"event_type":"${escapeJson(row.eventType)}","event_id":"${escapeJson(
+          row.eventId
+        )}","payload":${row.payload}}"""
+      val request = HttpRequest
+        .newBuilder(targetUri)
+        .timeout(RequestTimeout)
+        .header("Content-Type", "application/json")
+        .header("X-API-Key", apiKey)
+        .POST(HttpRequest.BodyPublishers.ofString(body))
+        .build()
+      sendBounded(request, Seq(apiKey)).flatMap { case (statusCode, _) =>
+        if (statusCode / 100 == 2) Right(())
+        else if (statusCode / 100 == 3) Left("redirect_not_allowed")
+        else Left(statusCode.toString)
+      }
+    }
 
   def scanSlaRisk(db: Connection, tenantId: UUID, now: Instant): SlaRiskScanResult = {
     val statement = db.prepareStatement(
@@ -307,24 +335,30 @@ object BackgroundJobs {
       config: WorkflowEngineConfig,
       workflowId: String,
       row: WorkflowTriggerRow
-  ): Either[String, (String, String)] = Try {
-    val url = s"${config.url.stripSuffix("/")}/api/workflows/${encodePath(workflowId)}/execute"
-    val request = HttpRequest
-      .newBuilder(URI.create(url))
-      .timeout(Duration.ofSeconds(5))
-      .header("Content-Type", "application/json")
-      .header("X-API-Key", config.apiKey.get)
-      .POST(HttpRequest.BodyPublishers.ofString(triggerPayload(row)))
-      .build()
-    val response = httpClient.send(request, JHttpResponse.BodyHandlers.ofString())
-    if (response.statusCode() / 100 == 2) {
-      val body = response.body()
-      val executionId = extractJsonString(body, "execution_id")
-        .orElse(extractJsonString(body, "id"))
-        .getOrElse(throw IllegalStateException("workflow response missing execution_id"))
-      executionId -> body
-    } else throw IllegalStateException(s"workflow trigger failed with ${response.statusCode()}")
-  }.toEither.left.map(_.getMessage)
+  ): Either[String, (String, String)] = {
+    val secret = config.apiKey.getOrElse("")
+    validateOutboundUrl(config.url).flatMap { baseUri =>
+      val targetUri = URI.create(
+        s"${baseUri.toString.stripSuffix("/")}/api/workflows/${encodePath(workflowId)}/execute"
+      )
+      val request = HttpRequest
+        .newBuilder(targetUri)
+        .timeout(RequestTimeout)
+        .header("Content-Type", "application/json")
+        .header("X-API-Key", secret)
+        .POST(HttpRequest.BodyPublishers.ofString(triggerPayload(row)))
+        .build()
+      sendBounded(request, Seq(secret)).flatMap { case (statusCode, body) =>
+        if (statusCode / 100 == 2) {
+          extractJsonString(body, "execution_id")
+            .orElse(extractJsonString(body, "id"))
+            .toRight("workflow response missing execution_id")
+            .map(executionId => executionId -> safeJsonObjectBody(body))
+        } else if (statusCode / 100 == 3) Left("workflow redirect_not_allowed")
+        else Left(s"workflow trigger failed with $statusCode")
+      }
+    }
+  }
 
   private def pendingWorkflowStatusRows(db: Connection, tenantId: UUID): Seq[WorkflowStatusRow] = {
     val statement = db.prepareStatement(
@@ -353,25 +387,32 @@ object BackgroundJobs {
       workflowUrl: String,
       apiKey: Option[String],
       executionId: String
-  ): Either[String, (Option[String], String)] = Try {
+  ): Either[String, (Option[String], String)] = {
     if (workflowUrl.isBlank || apiKey.forall(_.isBlank))
-      throw IllegalStateException("workflow_engine_not_configured")
-    val url = s"${workflowUrl.stripSuffix("/")}/api/executions/${encodePath(executionId)}"
-    val request = HttpRequest
-      .newBuilder(URI.create(url))
-      .timeout(Duration.ofSeconds(5))
-      .header("X-API-Key", apiKey.get)
-      .GET()
-      .build()
-    val response = httpClient.send(request, JHttpResponse.BodyHandlers.ofString())
-    if (response.statusCode() / 100 == 2) {
-      val body = response.body()
-      val decision = extractJsonString(body, "decision")
-        .orElse(extractJsonString(body, "status"))
-        .filter(Set("approved", "rejected").contains)
-      decision -> body
-    } else throw IllegalStateException(s"workflow status failed with ${response.statusCode()}")
-  }.toEither.left.map(_.getMessage)
+      return Left("workflow_engine_not_configured")
+    val secret = apiKey.get
+    validateOutboundUrl(workflowUrl).flatMap { baseUri =>
+      val targetUri =
+        URI.create(
+          s"${baseUri.toString.stripSuffix("/")}/api/executions/${encodePath(executionId)}"
+        )
+      val request = HttpRequest
+        .newBuilder(targetUri)
+        .timeout(RequestTimeout)
+        .header("X-API-Key", secret)
+        .GET()
+        .build()
+      sendBounded(request, Seq(secret)).flatMap { case (statusCode, body) =>
+        if (statusCode / 100 == 2) {
+          val decision = extractJsonString(body, "decision")
+            .orElse(extractJsonString(body, "status"))
+            .filter(Set("approved", "rejected").contains)
+          Right(decision -> safeJsonObjectBody(body))
+        } else if (statusCode / 100 == 3) Left("workflow redirect_not_allowed")
+        else Left(s"workflow status failed with $statusCode")
+      }
+    }
+  }
 
   private def updateApprovalFromWorkflow(
       db: Connection,
@@ -416,14 +457,59 @@ object BackgroundJobs {
       approvalId: UUID,
       error: String
   ): Unit = {
+    val sanitized = ErrorSanitizer.sanitizeMessage(error, fallback = "workflow_request_failed")
+    val payload = SnapshotCodec.render(JsonValue.obj("error" -> JsonValue.JsString(sanitized)))
     val _ = update(
       db,
       """update approvals set status = 'local_only_failed_to_send',
         |response_payload = ?::jsonb, updated_at = now() where tenant_id = ? and id = ?""".stripMargin,
-      s"{\"error\":\"${escapeJson(error)}\"}",
+      payload,
       tenantId,
       approvalId
     )
+  }
+
+  private def sendBounded(
+      request: HttpRequest,
+      secrets: Seq[String]
+  ): Either[String, (Int, String)] =
+    Try {
+      val response = httpClient.send(request, JHttpResponse.BodyHandlers.ofInputStream())
+      val body = readBoundedBody(response.body())
+      (response.statusCode(), body)
+    }.toEither.left
+      .map(err => ErrorSanitizer.sanitizeThrowable(err, secrets, "http_request_failed"))
+      .flatMap {
+        case (statusCode, Right(body)) => Right((statusCode, body))
+        case (_, Left(sizeError))      => Left(sizeError)
+      }
+
+  private def readBoundedBody(stream: InputStream): Either[String, String] =
+    try {
+      val out = new ByteArrayOutputStream()
+      val buffer = new Array[Byte](4096)
+      var total = 0
+      var read = stream.read(buffer)
+      while (read != -1) {
+        total += read
+        if (total > MaxResponseBytes) return Left("response_body_too_large")
+        out.write(buffer, 0, read)
+        read = stream.read(buffer)
+      }
+      Right(new String(out.toByteArray, StandardCharsets.UTF_8))
+    } finally stream.close()
+
+  private def safeJsonObjectBody(body: String): String = {
+    val trimmed = Option(body).map(_.trim).getOrElse("")
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) trimmed
+    else
+      SnapshotCodec.render(
+        JsonValue.obj(
+          "raw_truncated" -> JsonValue.JsString(
+            ErrorSanitizer.sanitizeMessage(trimmed, fallback = "")
+          )
+        )
+      )
   }
 
   private def triggerPayload(row: WorkflowTriggerRow): String = {
@@ -453,5 +539,17 @@ object BackgroundJobs {
     java.net.URLEncoder.encode(value, java.nio.charset.StandardCharsets.UTF_8)
 
   private def escapeJson(value: String): String =
-    Option(value).getOrElse("").replace("\\", "\\\\").replace("\"", "\\\"")
+    Option(value)
+      .getOrElse("")
+      .flatMap {
+        case '"'                    => "\\\""
+        case '\\'                   => "\\\\"
+        case '\b'                   => "\\b"
+        case '\f'                   => "\\f"
+        case '\n'                   => "\\n"
+        case '\r'                   => "\\r"
+        case '\t'                   => "\\t"
+        case char if char.isControl => f"\\u${char.toInt}%04x"
+        case char                   => char.toString
+      }
 }

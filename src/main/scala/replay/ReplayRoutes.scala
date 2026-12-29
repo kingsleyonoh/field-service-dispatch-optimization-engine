@@ -4,8 +4,8 @@ import akka.http.scaladsl.model.{ContentTypes, HttpEntity, HttpResponse, StatusC
 import akka.http.scaladsl.server.Directives.*
 import akka.http.scaladsl.model.headers.RawHeader
 import akka.http.scaladsl.server.Route
-import api.ErrorResponses
-import app.AppConfig
+import api.{ErrorResponses, RequestGuards}
+import app.{AppConfig, BlockingExecutionContext}
 import auth.{AuthRoutes, DispatchResource, Policies, PolicyAction, TenantRole, SimpleJson}
 import constraints.PlanningWindow
 import json.{JsonValue, SnapshotCodec}
@@ -27,15 +27,27 @@ class ReplayRoutes(config: AppConfig, db: Connection) {
             authorization.orElse(session.map(cookie => s"Bearer ${cookie.value}"))
           pathEndOrSingleSlash {
             post {
-              entity(as[String]) { body =>
-                complete(runReplay(apiKey, effectiveAuthorization, body))
+              RequestGuards.boundedBody() { body =>
+                complete(
+                  BlockingExecutionContext.run(runReplay(apiKey, effectiveAuthorization, body))
+                )
               }
             }
           } ~ pathPrefix(JavaUUID) { replayId =>
             pathEndOrSingleSlash {
-              get { complete(getReplay(apiKey, effectiveAuthorization, replayId)) }
+              get {
+                complete(
+                  BlockingExecutionContext.run(getReplay(apiKey, effectiveAuthorization, replayId))
+                )
+              }
             } ~ path("export") {
-              get { complete(exportReplay(apiKey, effectiveAuthorization, replayId)) }
+              get {
+                complete(
+                  BlockingExecutionContext.run(
+                    exportReplay(apiKey, effectiveAuthorization, replayId)
+                  )
+                )
+              }
             }
           }
         }
@@ -62,17 +74,26 @@ class ReplayRoutes(config: AppConfig, db: Connection) {
             case Left(message) => ErrorResponses.json("INVALID_REPLAY_WINDOW", message, 400)
             case Right(window) =>
               val bundle = PlanRepository.loadInput(db, authenticated, window)
-              val report = ReplayService.compare(bundle.input, config.solver.timeoutSeconds)
-              val replayId = persistReplay(UUID.fromString(authenticated.tenant.id), window, report)
-              jsonResponse(
-                StatusCodes.Created.intValue,
-                JsonValue.JsObject(
-                  report.json.fields ++ Map(
-                    "replay_id" -> JsonValue.JsString(replayId.toString),
-                    "status" -> JsonValue.JsString("completed")
+              if (bundle.input.jobs.size > config.solver.maxJobs)
+                ErrorResponses.json(
+                  "SOLVER_JOB_LIMIT_EXCEEDED",
+                  s"Ready jobs (${bundle.input.jobs.size}) exceed maximum solver jobs (${config.solver.maxJobs})",
+                  413
+                )
+              else {
+                val report = ReplayService.compare(bundle.input, config.solver.timeoutSeconds)
+                val replayId =
+                  persistReplay(UUID.fromString(authenticated.tenant.id), window, report)
+                jsonResponse(
+                  StatusCodes.Created.intValue,
+                  JsonValue.JsObject(
+                    report.json.fields ++ Map(
+                      "replay_id" -> JsonValue.JsString(replayId.toString),
+                      "status" -> JsonValue.JsString("completed")
+                    )
                   )
                 )
-              )
+              }
           }
     )
 
