@@ -12,6 +12,8 @@ class CiWorkflowSpec extends AnyWordSpec with Matchers {
     "run formatting, unit, integration, Playwright smoke, and GHCR image build gates" in {
       val workflow = Files.readString(Path.of(".github/workflows/ci.yml"), StandardCharsets.UTF_8)
 
+      workflow.should(include("runs-on: ubuntu-24.04"))
+      workflow.should(not(include("runs-on: ubuntu-latest")))
       workflow.should(include("sbt scalafmtCheckAll"))
       workflow.should(include("sbt test"))
       workflow.should(include("sbt IntegrationTest/test"))

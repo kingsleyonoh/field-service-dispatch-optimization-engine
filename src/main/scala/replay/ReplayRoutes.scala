@@ -8,16 +8,19 @@ import api.{ErrorResponses, RequestGuards}
 import app.{AppConfig, BlockingExecutionContext}
 import auth.{AuthRoutes, DispatchResource, Policies, PolicyAction, TenantRole, SimpleJson}
 import constraints.PlanningWindow
+import db.ConnectionProvider
 import json.{JsonValue, SnapshotCodec}
-import plans.{PlanRepository}
+import plans.PlanRepository
 
 import java.sql.{Connection, Timestamp}
 import java.time.Instant
 import java.util.UUID
 import scala.util.Try
 
-class ReplayRoutes(config: AppConfig, db: Connection) {
-  private val authRoutes = AuthRoutes(config, db)
+class ReplayRoutes(config: AppConfig, dbProvider: ConnectionProvider) {
+  def this(config: AppConfig, db: Connection) = this(config, ConnectionProvider.fromConnection(db))
+
+  private val authRoutes = AuthRoutes(config, dbProvider)
 
   val routes: Route = pathPrefix("api" / "replays") {
     optionalCookie("dispatch_session") { session =>
@@ -29,7 +32,9 @@ class ReplayRoutes(config: AppConfig, db: Connection) {
             post {
               RequestGuards.boundedBody() { body =>
                 complete(
-                  BlockingExecutionContext.run(runReplay(apiKey, effectiveAuthorization, body))
+                  BlockingExecutionContext.withConnection(dbProvider)(db =>
+                    runReplay(db, apiKey, effectiveAuthorization, body)
+                  )
                 )
               }
             }
@@ -37,14 +42,16 @@ class ReplayRoutes(config: AppConfig, db: Connection) {
             pathEndOrSingleSlash {
               get {
                 complete(
-                  BlockingExecutionContext.run(getReplay(apiKey, effectiveAuthorization, replayId))
+                  BlockingExecutionContext.withConnection(dbProvider)(db =>
+                    getReplay(db, apiKey, effectiveAuthorization, replayId)
+                  )
                 )
               }
             } ~ path("export") {
               get {
                 complete(
-                  BlockingExecutionContext.run(
-                    exportReplay(apiKey, effectiveAuthorization, replayId)
+                  BlockingExecutionContext.withConnection(dbProvider)(db =>
+                    exportReplay(db, apiKey, effectiveAuthorization, replayId)
                   )
                 )
               }
@@ -56,11 +63,12 @@ class ReplayRoutes(config: AppConfig, db: Connection) {
   }
 
   private def runReplay(
+      db: Connection,
       apiKey: Option[String],
       authorization: Option[String],
       body: String
   ): HttpResponse = authRoutes
-    .resolve(apiKey, authorization)
+    .resolve(db, apiKey, authorization)
     .fold(
       identity,
       authenticated =>
@@ -83,7 +91,7 @@ class ReplayRoutes(config: AppConfig, db: Connection) {
               else {
                 val report = ReplayService.compare(bundle.input, config.solver.timeoutSeconds)
                 val replayId =
-                  persistReplay(UUID.fromString(authenticated.tenant.id), window, report)
+                  persistReplay(db, UUID.fromString(authenticated.tenant.id), window, report)
                 jsonResponse(
                   StatusCodes.Created.intValue,
                   JsonValue.JsObject(
@@ -98,34 +106,36 @@ class ReplayRoutes(config: AppConfig, db: Connection) {
     )
 
   private def getReplay(
+      db: Connection,
       apiKey: Option[String],
       authorization: Option[String],
       replayId: UUID
   ): HttpResponse = authRoutes
-    .resolve(apiKey, authorization)
+    .resolve(db, apiKey, authorization)
     .fold(
       identity,
       authenticated =>
         if (!Policies.can(authenticated.principal.role, PolicyAction.Read, DispatchResource.Plans))
           ErrorResponses.json("FORBIDDEN_REPLAY_READ", "Role may not read replay reports", 403)
         else
-          replayPayload(UUID.fromString(authenticated.tenant.id), replayId)
+          replayPayload(db, UUID.fromString(authenticated.tenant.id), replayId)
             .fold(identity, value => jsonResponse(StatusCodes.OK.intValue, value))
     )
 
   private def exportReplay(
+      db: Connection,
       apiKey: Option[String],
       authorization: Option[String],
       replayId: UUID
   ): HttpResponse = authRoutes
-    .resolve(apiKey, authorization)
+    .resolve(db, apiKey, authorization)
     .fold(
       identity,
       authenticated =>
         if (!Policies.can(authenticated.principal.role, PolicyAction.Read, DispatchResource.Plans))
           ErrorResponses.json("FORBIDDEN_REPLAY_READ", "Role may not read replay reports", 403)
         else
-          replayPayload(UUID.fromString(authenticated.tenant.id), replayId).fold(
+          replayPayload(db, UUID.fromString(authenticated.tenant.id), replayId).fold(
             identity,
             value =>
               HttpResponse(
@@ -157,6 +167,7 @@ class ReplayRoutes(config: AppConfig, db: Connection) {
   } yield PlanningWindow(start, end)
 
   private def persistReplay(
+      db: Connection,
       tenantId: UUID,
       window: PlanningWindow,
       report: ReplayComparisonReport
@@ -179,6 +190,7 @@ class ReplayRoutes(config: AppConfig, db: Connection) {
   }
 
   private def replayPayload(
+      db: Connection,
       tenantId: UUID,
       replayId: UUID
   ): Either[HttpResponse, JsonValue.JsObject] = {
@@ -211,5 +223,9 @@ class ReplayRoutes(config: AppConfig, db: Connection) {
 }
 
 object ReplayRoutes {
-  def apply(config: AppConfig, db: Connection): ReplayRoutes = new ReplayRoutes(config, db)
+  def apply(config: AppConfig, db: Connection): ReplayRoutes =
+    new ReplayRoutes(config, ConnectionProvider.fromConnection(db))
+
+  def apply(config: AppConfig, dbProvider: ConnectionProvider): ReplayRoutes =
+    new ReplayRoutes(config, dbProvider)
 }

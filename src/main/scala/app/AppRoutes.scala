@@ -4,6 +4,7 @@ import akka.http.scaladsl.server.Directives.*
 import akka.http.scaladsl.server.Route
 import api.{OperationalDataRoutes, RequestGuards}
 import auth.AuthRoutes
+import db.ConnectionProvider
 import imports.ImportRoutes
 import plans.PlanRoutes
 import replay.ReplayRoutes
@@ -11,33 +12,22 @@ import ui.UiRoutes
 
 import java.sql.Connection
 import javax.sql.DataSource
-import scala.concurrent.{ExecutionContext, Future}
-import scala.util.Try
 
 object AppRoutes {
   def routes(config: AppConfig, db: Connection): Route =
-    handleExceptions(RequestGuards.sanitizedExceptionHandler) {
-      AuthRoutes(config, db).routes ~ ImportRoutes(config, db).routes ~ PlanRoutes(
-        config,
-        db
-      ).routes ~ OperationalDataRoutes(config, db).routes ~ ReplayRoutes(
-        config,
-        db
-      ).routes ~ HealthRoutes
-        .routes(config, db) ~ UiRoutes(config, db).routes
-    }
+    routes(config, ConnectionProvider.fromConnection(db))
 
   def routes(config: AppConfig, dataSource: DataSource): Route =
+    routes(config, ConnectionProvider.fromDataSource(dataSource))
+
+  def routes(config: AppConfig, dbProvider: ConnectionProvider): Route =
     handleExceptions(RequestGuards.sanitizedExceptionHandler) {
-      HealthRoutes.routes ~ UiRoutes.staticRoutes ~ { ctx =>
-        given ExecutionContext = BlockingExecutionContext.ec
-        BlockingExecutionContext
-          .run(dataSource.getConnection)
-          .flatMap { connection =>
-            Try(routes(config, connection)(ctx))
-              .fold(Future.failed, identity)
-              .andThen { case _ => val _ = Try(connection.close()) }
-          }
-      }
+      HealthRoutes.routes(config, dbProvider) ~
+        AuthRoutes(config, dbProvider).routes ~
+        ImportRoutes(config, dbProvider).routes ~
+        PlanRoutes(config, dbProvider).routes ~
+        OperationalDataRoutes(config, dbProvider).routes ~
+        ReplayRoutes(config, dbProvider).routes ~
+        UiRoutes(config, dbProvider).routes
     }
 }

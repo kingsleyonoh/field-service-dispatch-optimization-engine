@@ -59,7 +59,7 @@ final case class DeterministicSolverAdapter() extends SolverAdapter {
     val iterator = sortedJobs.iterator
     while (iterator.hasNext && !timedOut) {
       val job = iterator.next()
-      if (System.nanoTime() > deadlineNanos) {
+      if (System.nanoTime() - deadlineNanos > 0L) {
         timedOut = true
         val remaining = (Iterator.single(job) ++ iterator).map { skipped =>
           SolverUnscheduled(

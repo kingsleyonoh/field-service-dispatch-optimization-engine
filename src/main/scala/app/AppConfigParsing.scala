@@ -78,11 +78,12 @@ object AppConfigParsing {
         .flatMap { uri =>
           val scheme = Option(uri.getScheme).map(_.toLowerCase).getOrElse("")
           val host = Option(uri.getHost).filter(_.nonEmpty)
-          val userInfo = Option(uri.getUserInfo).filter(_.nonEmpty)
           if (!Set("http", "https").contains(scheme) || host.isEmpty)
             Left(s"$key must be a valid http or https URL")
-          else if (userInfo.isDefined)
+          else if (uri.getRawUserInfo != null || uri.getUserInfo != null)
             Left(s"$key must not embed credentials in URL")
+          else if (uri.getRawQuery != null || uri.getRawFragment != null)
+            Left(s"$key must not include query string or fragment")
           else Right(())
         }
 

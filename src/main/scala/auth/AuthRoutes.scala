@@ -6,26 +6,29 @@ import akka.http.scaladsl.server.Directives.*
 import akka.http.scaladsl.server.Route
 import api.{ErrorResponses, RequestGuards}
 import app.{AppConfig, BlockingExecutionContext}
+import db.ConnectionProvider
 import json.{JsonValue, SnapshotCodec}
 
 import java.sql.Connection
 import java.util.UUID
 import scala.util.Try
 
-class AuthRoutes(config: AppConfig, db: Connection) {
+class AuthRoutes(config: AppConfig, dbProvider: ConnectionProvider) {
+  def this(config: AppConfig, db: Connection) = this(config, ConnectionProvider.fromConnection(db))
+
   val routes: Route =
     pathPrefix("api") {
       path("tenants" / "register") {
         post {
           RequestGuards.boundedBody() { body =>
-            complete(BlockingExecutionContext.run(register(body)))
+            complete(BlockingExecutionContext.withConnection(dbProvider)(register(_, body)))
           }
         }
       } ~
         path("auth" / "login") {
           post {
             RequestGuards.boundedBody() { body =>
-              complete(BlockingExecutionContext.run(login(body)))
+              complete(BlockingExecutionContext.withConnection(dbProvider)(login(_, body)))
             }
           }
         }
@@ -35,8 +38,8 @@ class AuthRoutes(config: AppConfig, db: Connection) {
           optionalHeaderValueByName("X-API-Key") { apiKey =>
             optionalHeaderValueByName("Authorization") { authorization =>
               complete(
-                BlockingExecutionContext.run(
-                  resolve(apiKey, authorization).fold(identity, tenantProfile)
+                BlockingExecutionContext.withConnection(dbProvider)(db =>
+                  resolve(db, apiKey, authorization).fold(identity, tenantProfile)
                 )
               )
             }
@@ -44,11 +47,11 @@ class AuthRoutes(config: AppConfig, db: Connection) {
         }
       }
 
-  private def register(body: String): HttpResponse =
+  private def register(db: Connection, body: String): HttpResponse =
     if (isFormBody(body)) AuthRegistration.register(db, config, body, htmlRegistrationResponse)
     else AuthRegistration.register(db, config, body, jsonResponse)
 
-  private def login(body: String): HttpResponse = {
+  private def login(db: Connection, body: String): HttpResponse = {
     val email = SimpleJson.field(body, "email").map(_.trim.toLowerCase).getOrElse("")
     val password = SimpleJson.field(body, "password").getOrElse("")
     val tenantId = SimpleJson.field(body, "tenant_id").map(_.trim).filter(_.nonEmpty)
@@ -86,11 +89,18 @@ class AuthRoutes(config: AppConfig, db: Connection) {
   def resolve(
       apiKey: Option[String],
       authorization: Option[String]
+  ): Either[HttpResponse, AuthenticatedTenant] =
+    dbProvider.withConnection(resolve(_, apiKey, authorization))
+
+  def resolve(
+      db: Connection,
+      apiKey: Option[String],
+      authorization: Option[String]
   ): Either[HttpResponse, AuthenticatedTenant] = {
     authorization.collect {
       case value if value.startsWith("Bearer ") => value.stripPrefix("Bearer ").trim
     } match {
-      case Some(token) if token.nonEmpty => resolveJwt(token)
+      case Some(token) if token.nonEmpty => resolveJwt(db, token)
       case _ =>
         apiKey
           .map(AuthSql.resolveApiKey(db, config, _))
@@ -106,10 +116,13 @@ class AuthRoutes(config: AppConfig, db: Connection) {
     }
   }
 
-  private def resolveJwt(token: String): Either[HttpResponse, AuthenticatedTenant] =
+  private def resolveJwt(
+      db: Connection,
+      token: String
+  ): Either[HttpResponse, AuthenticatedTenant] =
     Security.verifyJwt(token, config.jwtSecret) match {
       case None => Left(ErrorResponses.json("INVALID_TOKEN", "JWT bearer token is invalid", 401))
-      case Some(claims) => currentPrincipal(claims)
+      case Some(claims) => currentPrincipal(db, claims)
     }
 
   private def parseTenantId(rawTenantId: Option[String]): Either[HttpResponse, Option[UUID]] =
@@ -144,7 +157,10 @@ class AuthRoutes(config: AppConfig, db: Connection) {
         jsonResponse(StatusCodes.OK.intValue, JsonValue.obj("token" -> JsonValue.JsString(token)))
     }
 
-  private def currentPrincipal(claims: JwtClaims): Either[HttpResponse, AuthenticatedTenant] =
+  private def currentPrincipal(
+      db: Connection,
+      claims: JwtClaims
+  ): Either[HttpResponse, AuthenticatedTenant] =
     for {
       tenantId <- Try(UUID.fromString(claims.tenantId)).toEither.left.map(_ =>
         ErrorResponses.json("INVALID_TOKEN", "JWT bearer token is invalid", 401)
@@ -213,5 +229,9 @@ class AuthRoutes(config: AppConfig, db: Connection) {
 }
 
 object AuthRoutes {
-  def apply(config: AppConfig, db: Connection): AuthRoutes = new AuthRoutes(config, db)
+  def apply(config: AppConfig, db: Connection): AuthRoutes =
+    new AuthRoutes(config, ConnectionProvider.fromConnection(db))
+
+  def apply(config: AppConfig, dbProvider: ConnectionProvider): AuthRoutes =
+    new AuthRoutes(config, dbProvider)
 }

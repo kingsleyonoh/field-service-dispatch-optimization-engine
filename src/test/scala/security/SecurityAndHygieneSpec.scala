@@ -5,10 +5,18 @@ import akka.http.scaladsl.model.headers.RawHeader
 import akka.http.scaladsl.server.Directives.*
 import akka.http.scaladsl.testkit.ScalatestRouteTest
 import api.RequestGuards
-import app.{AppConfig, BlockingExecutionContext, ErrorSanitizer, HealthRoutes, WorkflowEngineConfig}
+import app.{
+  AppConfig,
+  AppRoutes,
+  BlockingExecutionContext,
+  ErrorSanitizer,
+  HealthRoutes,
+  WorkflowEngineConfig
+}
 import auth.{AuthRoutes, Security}
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 import jobs.BackgroundJobs
+import json.SnapshotCodec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import plans.DispatchActionRoutes
@@ -21,8 +29,11 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
 import java.sql.{Connection, PreparedStatement, ResultSet, SQLException}
 import java.time.Duration
-import java.util.UUID
+import java.util.{Base64, UUID}
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+import javax.sql.DataSource
 import scala.concurrent.Await
 import scala.concurrent.duration.*
 
@@ -90,6 +101,30 @@ class SecurityAndHygieneSpec extends AnyWordSpec with Matchers with ScalatestRou
         )
       )
       embeddedCreds.isLeft shouldBe true
+
+      val emptyUserInfo = AppConfig.fromMap(
+        baseEnv(
+          "NOTIFICATION_HUB_ENABLED" -> "true",
+          "NOTIFICATION_HUB_URL" -> "https://@hub.example.test"
+        )
+      )
+      emptyUserInfo.isLeft shouldBe true
+
+      val withQuery = AppConfig.fromMap(
+        baseEnv(
+          "NOTIFICATION_HUB_ENABLED" -> "true",
+          "NOTIFICATION_HUB_URL" -> "https://hub.test?a=1"
+        )
+      )
+      withQuery.isLeft shouldBe true
+
+      val withFragment = AppConfig.fromMap(
+        baseEnv(
+          "WORKFLOW_ENGINE_ENABLED" -> "true",
+          "WORKFLOW_ENGINE_URL" -> "https://workflows.test#frag"
+        )
+      )
+      withFragment.isLeft shouldBe true
     }
   }
 
@@ -110,6 +145,45 @@ class SecurityAndHygieneSpec extends AnyWordSpec with Matchers with ScalatestRou
       sanitized should not include "\n"
     }
 
+    "redact passwords containing @ in URLs without corrupting JSON or query emails" in {
+      val atInPassword = ErrorSanitizer.sanitizeMessage("https://user:p@ssword@host/api")
+      atInPassword shouldBe "https://<redacted>@host/api"
+      atInPassword should not include "p@ssword"
+      atInPassword should not include "ssword"
+
+      val jsonWithUrlAndEmail = """{"url":"https://h1","email":"alice@example.com"}"""
+      ErrorSanitizer.sanitizeMessage(jsonWithUrlAndEmail) shouldBe jsonWithUrlAndEmail
+
+      val queryEmail = ErrorSanitizer.sanitizeMessage("https://u:p@h1?email=a@b.com")
+      queryEmail shouldBe "https://<redacted>@h1?email=a@b.com"
+    }
+
+    "redact JSON secrets with spaces, Basic auth, and X-API-Key headers without ReDoS" in {
+      val jsonSecret =
+        ErrorSanitizer.sanitizeMessage("""{"password":"secret with spaces","user":"alice"}""")
+      jsonSecret should not include "secret with spaces"
+      jsonSecret should include(""""password":"<redacted>"""")
+      jsonSecret should include(""""user":"alice"""")
+
+      val basicAuth = ErrorSanitizer.sanitizeMessage("Authorization: Basic dXNlcjpwYXNz")
+      basicAuth should not include "dXNlcjpwYXNz"
+      basicAuth should include("Authorization: Basic <redacted>")
+
+      val standaloneBasic = ErrorSanitizer.sanitizeMessage("Failed Basic dXNlcjpwYXNz")
+      standaloneBasic should not include "dXNlcjpwYXNz"
+
+      val apiKeyHeader = ErrorSanitizer.sanitizeMessage("X-API-Key: sk_test")
+      apiKeyHeader should not include "sk_test"
+      apiKeyHeader should include("X-API-Key: <redacted>")
+
+      val redosInput = "{\"password\":\"" + "\\".repeat(20000) + "unterminated-secret"
+      val startedAt = System.nanoTime()
+      val sanitizedRedos = ErrorSanitizer.sanitizeMessage(redosInput)
+      val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+      elapsedMs should be < 1000L
+      sanitizedRedos should not include "unterminated-secret"
+    }
+
     "map SQL exceptions without exposing raw database internals" in {
       val sqlError = new SQLException(
         "ERROR: duplicate key value violates unique constraint \"jobs_pkey\" Detail: Key=(secret)",
@@ -123,9 +197,12 @@ class SecurityAndHygieneSpec extends AnyWordSpec with Matchers with ScalatestRou
 
   "Security token and password parsing" should {
     "return None/false instead of throwing on malformed Base64url or oversized passwords" in {
-      Security.verifyJwt("header.!!!invalid-base64!!!.sig", "secret") shouldBe None
+      val malformedUnsigned = "header.!!!invalid-base64!!!"
+      val validSig = signHmacSha256(malformedUnsigned, "secret")
+      Security.verifyJwt(s"$malformedUnsigned.$validSig", "secret") shouldBe None
       Security.verifyPassword("pw", "pbkdf2_sha256$120000$!!!bad!!!$!!!bad!!!") shouldBe false
       Security.verifyPassword("x".repeat(2000), Security.passwordHash("valid")) shouldBe false
+      an[IllegalArgumentException] should be thrownBy Security.passwordHash("x".repeat(1025))
     }
   }
 
@@ -137,11 +214,125 @@ class SecurityAndHygieneSpec extends AnyWordSpec with Matchers with ScalatestRou
       BackgroundJobs.httpClient.followRedirects() shouldBe HttpClient.Redirect.NEVER
     }
 
-    "reject non-http(s) URLs and URLs containing embedded credentials" in {
+    "reject non-http(s) URLs, embedded credentials, query strings, and fragments" in {
       BackgroundJobs.validateOutboundUrl("file:///etc/hosts").isLeft shouldBe true
       BackgroundJobs.validateOutboundUrl("https://admin:pass@hub.example.test").isLeft shouldBe true
+      BackgroundJobs.validateOutboundUrl("https://@host").isLeft shouldBe true
+      BackgroundJobs.validateOutboundUrl("https://hub.test?a=1").isLeft shouldBe true
+      BackgroundJobs.validateOutboundUrl("https://hub.test#frag").isLeft shouldBe true
       BackgroundJobs.validateOutboundUrl("").isLeft shouldBe true
       BackgroundJobs.validateOutboundUrl("https://hub.example.test").isRight shouldBe true
+    }
+
+    "validate workflow/execution path segment IDs against traversal and control characters" in {
+      Seq("..", ".", "../admin", "a..b", "wf/1", "wf\\1", "wf 1", "wf\n1", "", "-bad").foreach {
+        badId =>
+          BackgroundJobs.validatePathSegmentId(badId, "workflow_id").isLeft shouldBe true
+      }
+      BackgroundJobs.validatePathSegmentId("wf_1.0-ok", "workflow_id") shouldBe Right("wf_1.0-ok")
+
+      val hits = new AtomicInteger(0)
+      val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+      val port = server.getAddress.getPort
+      server.createContext(
+        "/",
+        (exchange: HttpExchange) => {
+          hits.incrementAndGet()
+          exchange.sendResponseHeaders(200, -1)
+          exchange.close()
+        }
+      )
+      server.start()
+      try {
+        val tenantId = UUID.randomUUID()
+        val approvalId = UUID.randomUUID()
+        val recordedPayloads = scala.collection.mutable.ArrayBuffer.empty[String]
+        val db = fakeWorkflowConnection(tenantId, approvalId, recordedPayloads)
+
+        val traversalResult = BackgroundJobs.triggerWorkflowApprovals(
+          db,
+          tenantId,
+          WorkflowEngineConfig(
+            enabled = true,
+            url = s"http://127.0.0.1:$port",
+            apiKey = Some("secret-wf-key"),
+            overtimeApprovalWorkflowId = Some("..")
+          )
+        )
+        traversalResult.triggeredApprovals shouldBe empty
+        traversalResult.failedApprovals shouldBe Seq(approvalId)
+        hits.get() shouldBe 0
+        recordedPayloads.mkString(" ") should include("invalid_workflow_id")
+
+        val blankKeyPayloads = scala.collection.mutable.ArrayBuffer.empty[String]
+        val blankKeyDb = fakeWorkflowConnection(tenantId, approvalId, blankKeyPayloads)
+        val blankKeyResult = BackgroundJobs.triggerWorkflowApprovals(
+          blankKeyDb,
+          tenantId,
+          WorkflowEngineConfig(
+            enabled = true,
+            url = s"http://127.0.0.1:$port",
+            apiKey = Some("   "),
+            overtimeApprovalWorkflowId = Some("wf-valid")
+          )
+        )
+        blankKeyResult.triggeredApprovals shouldBe empty
+        blankKeyResult.failedApprovals shouldBe Seq(approvalId)
+        hits.get() shouldBe 0
+        blankKeyPayloads.mkString(" ") should include("workflow_engine_not_configured")
+      } finally server.stop(0)
+    }
+
+    "strictly validate JSON objects in safeJsonObjectBody so invalid JSON never hits jsonb" in {
+      val invalid1 = BackgroundJobs.safeJsonObjectBody("{not valid json}")
+      invalid1 should include("\"raw_truncated\"")
+      SnapshotCodec.parseObject(invalid1).isRight shouldBe true
+
+      val invalid2 = BackgroundJobs.safeJsonObjectBody("{} trailing {}")
+      invalid2 should include("\"raw_truncated\"")
+      SnapshotCodec.parseObject(invalid2).isRight shouldBe true
+
+      val arrayBody = BackgroundJobs.safeJsonObjectBody("[1, 2, 3]")
+      arrayBody should include("\"raw_truncated\"")
+      SnapshotCodec.parseObject(arrayBody).isRight shouldBe true
+
+      val validBody = """{"execution_id":"exec-1","status":"approved"}"""
+      BackgroundJobs.safeJsonObjectBody(validBody) shouldBe validBody
+    }
+
+    "refuse large HTTP 302 redirects as redirect_not_allowed before reading the response body" in {
+      val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+      val port = server.getAddress.getPort
+      val hugeRedirectBody = "x".repeat(80000).getBytes(StandardCharsets.UTF_8)
+      server.createContext(
+        "/api/events",
+        (exchange: HttpExchange) => {
+          exchange.getResponseHeaders.add("Location", s"http://127.0.0.1:$port/leaked")
+          exchange.sendResponseHeaders(302, hugeRedirectBody.length.toLong)
+          val out = exchange.getResponseBody
+          try out.write(hugeRedirectBody)
+          catch { case _: java.io.IOException => () }
+          finally out.close()
+        }
+      )
+      server.start()
+      try {
+        val tenantId = UUID.randomUUID()
+        val eventId = UUID.randomUUID()
+        val recordedErrors = scala.collection.mutable.ArrayBuffer.empty[String]
+        val db = fakeOutboxConnection(eventId, recordedErrors)
+
+        val result = BackgroundJobs.publishOutboxEvents(
+          db,
+          tenantId,
+          hubEnabled = true,
+          hubUrl = s"http://127.0.0.1:$port",
+          apiKey = Some("super-secret-hub-key")
+        )
+        result.failed shouldBe 1
+        recordedErrors.mkString(" ") should include("redirect_not_allowed")
+        recordedErrors.mkString(" ") should not include "response_body_too_large"
+      } finally server.stop(0)
     }
 
     "refuse HTTP 302 redirects without forwarding X-API-Key to the redirect target" in {
@@ -344,7 +535,79 @@ class SecurityAndHygieneSpec extends AnyWordSpec with Matchers with ScalatestRou
       threadName should startWith("dispatch-blocking-io-")
       isDaemon shouldBe true
     }
+
+    "never borrow a pooled DB connection for /metrics, /health, /login, /register, 404s, or oversized POST bodies" in {
+      val config = AppConfig.fromMap(baseEnv()).toOption.get
+      val checkoutCount = new AtomicInteger(0)
+      val countingDs =
+        countingDataSource(checkoutCount, failingConnection("pool should not be hit"))
+      val routes = AppRoutes.routes(config, countingDs)
+
+      Get("/health") ~> routes ~> check {
+        status shouldBe StatusCodes.OK
+      }
+      Get("/metrics") ~> routes ~> check {
+        status shouldBe StatusCodes.OK
+        responseAs[String] should include("dispatch_solve_duration_seconds")
+      }
+      Get("/login") ~> routes ~> check {
+        status shouldBe StatusCodes.OK
+      }
+      Get("/register") ~> routes ~> check {
+        status shouldBe StatusCodes.OK
+      }
+      Get("/") ~> routes ~> check {
+        status shouldBe StatusCodes.OK
+        responseAs[String] should include("Please log in")
+      }
+      Get("/favicon.ico") ~> routes ~> check {
+        handled shouldBe false
+      }
+      Get("/does-not-exist-404") ~> routes ~> check {
+        handled shouldBe false
+      }
+      val oversizedBody = "{\"email\":\"" + "a".repeat(70000) + "\"}"
+      Post(
+        "/api/auth/login",
+        HttpEntity(ContentTypes.`application/json`, oversizedBody)
+      ) ~> routes ~> check {
+        status shouldBe StatusCodes.PayloadTooLarge
+        responseAs[String] should include("REQUEST_BODY_TOO_LARGE")
+      }
+
+      checkoutCount.get() shouldBe 0
+    }
   }
+
+  private def signHmacSha256(value: String, secret: String): String = {
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"))
+    Base64.getUrlEncoder
+      .withoutPadding()
+      .encodeToString(
+        mac.doFinal(value.getBytes(StandardCharsets.UTF_8))
+      )
+  }
+
+  private def countingDataSource(
+      checkouts: AtomicInteger,
+      delegate: Connection
+  ): DataSource =
+    Proxy
+      .newProxyInstance(
+        getClass.getClassLoader,
+        Array(classOf[DataSource]),
+        new InvocationHandler {
+          override def invoke(proxy: Any, method: Method, args: Array[AnyRef]): AnyRef =
+            method.getName match {
+              case "getConnection" =>
+                checkouts.incrementAndGet()
+                delegate
+              case _ => null
+            }
+        }
+      )
+      .asInstanceOf[DataSource]
 
   private def failingConnection(message: String): Connection =
     Proxy

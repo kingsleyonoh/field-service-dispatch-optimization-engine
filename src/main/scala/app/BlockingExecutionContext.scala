@@ -1,5 +1,8 @@
 package app
 
+import db.ConnectionProvider
+
+import java.sql.Connection
 import java.util.concurrent.{Executors, ThreadFactory}
 import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.{ExecutionContext, ExecutionContextExecutorService, Future}
@@ -22,4 +25,7 @@ object BlockingExecutionContext {
     ExecutionContext.fromExecutorService(Executors.newFixedThreadPool(poolSize, threadFactory))
 
   def run[A](block: => A): Future[A] = Future(block)(ec)
+
+  def withConnection[A](provider: ConnectionProvider)(block: Connection => A): Future[A] =
+    run(provider.withConnection(block))
 }

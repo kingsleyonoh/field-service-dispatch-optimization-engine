@@ -42,7 +42,14 @@ private[auth] object AuthRegistration {
         ErrorResponses.json("INVALID_REGISTRATION", s"Missing required field $missing", 400)
       case None =>
         val timezone = fields("timezone").get
-        if (Try(ZoneId.of(timezone)).isFailure)
+        val password = fields("admin_password").get
+        if (password.length > Security.MaxPasswordLength)
+          ErrorResponses.json(
+            "INVALID_REGISTRATION",
+            s"admin_password must not exceed ${Security.MaxPasswordLength} characters",
+            400
+          )
+        else if (Try(ZoneId.of(timezone)).isFailure)
           ErrorResponses.json("INVALID_REGISTRATION", "timezone must be a valid IANA zone ID", 400)
         else createTenantAndAdmin(db, config, fields, jsonResponse)
     }

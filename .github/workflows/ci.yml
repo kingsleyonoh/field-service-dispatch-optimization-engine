@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   scala-and-browser-gates:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16-alpine
@@ -90,7 +90,7 @@ jobs:
         run: npx playwright test
 
   ghcr-image:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: scala-and-browser-gates
     if: github.event_name == 'push'
     steps:

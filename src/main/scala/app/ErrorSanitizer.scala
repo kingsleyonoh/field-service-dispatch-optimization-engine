@@ -6,13 +6,34 @@ import java.util.regex.Pattern
 object ErrorSanitizer {
   private val MaxLength = 240
 
+  private val SensitiveKeyNames =
+    "(?:password|passwd|secret|token|api[_-]?key|x-api-key|authorization|pepper)"
+  private val UnquotedSensitiveKeyNames =
+    "(?:password|passwd|secret|token|api[_-]?key|x-api-key|pepper)"
+
   private val SensitivePatterns: Vector[(Pattern, String)] = Vector(
-    Pattern.compile("(?i)(jdbc:[a-z0-9+.-]+://)[^\\s\"']+?@") -> "$1<redacted>@",
-    Pattern.compile("(?i)(postgres(?:ql)?|redis|https?)://[^\\s/@\"']+:[^\\s@\"']+@") ->
-      "$1://<redacted>@",
-    Pattern.compile("(?i)(password|passwd|secret|token|api[_-]?key|pepper)=[^\\s&;,\"']+") ->
-      "$1=<redacted>",
-    Pattern.compile("(?i)(bearer\\s+)[A-Za-z0-9._+/=-]{8,}") -> "$1<redacted>",
+    Pattern.compile(
+      """(?i)((?:jdbc:[a-z0-9+.-]+://|(?:postgres(?:ql)?|redis|https?)://))([^\s/?#"',;}\])<>]+)@"""
+    ) -> "$1<redacted>@",
+    Pattern.compile(
+      s"""(?i)(["']?$SensitiveKeyNames["']?\\s*[:=]\\s*)"[^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+""""
+    ) -> "$1\"<redacted>\"",
+    Pattern.compile(
+      s"""(?i)(["']?$SensitiveKeyNames["']?\\s*[:=]\\s*)'[^'\\\\]*+(?:\\\\.[^'\\\\]*+)*+'"""
+    ) -> "$1'<redacted>'",
+    Pattern.compile(
+      s"""(?i)(["']?$SensitiveKeyNames["']?\\s*[:=]\\s*)"(?!<redacted>")[^"\\r\\n]*+"""
+    ) -> "$1\"<redacted>\"",
+    Pattern.compile(
+      s"""(?i)(["']?$SensitiveKeyNames["']?\\s*[:=]\\s*)'(?!<redacted>')[^'\\r\\n]*+"""
+    ) -> "$1'<redacted>'",
+    Pattern.compile(
+      """(?i)(["']?authorization["']?\s*[:=]\s*(?:(?:bearer|basic)\s+)?)(?!["']?<redacted>["']?)[^\s&;,"'}\]]++"""
+    ) -> "$1<redacted>",
+    Pattern.compile(
+      s"""(?i)(["']?$UnquotedSensitiveKeyNames["']?\\s*[:=]\\s*)(?!["']?<redacted>["']?)[^\\s&;,"'}\\]]++"""
+    ) -> "$1<redacted>",
+    Pattern.compile("""(?i)\b((?:bearer|basic)\s+)[A-Za-z0-9._+/=-]{8,}""") -> "$1<redacted>",
     Pattern.compile("\\bfsd_[A-Za-z0-9_-]{12,}\\b") -> "<redacted-api-key>",
     Pattern.compile("\\b(?:sk|pk)_(?:live|test)_[A-Za-z0-9_-]{12,}\\b") -> "<redacted-key>",
     Pattern.compile("\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b") ->

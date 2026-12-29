@@ -25,6 +25,8 @@ object BackgroundJobs {
   private val ConnectTimeout = Duration.ofSeconds(2)
   private val RequestTimeout = Duration.ofSeconds(5)
   private val MaxResponseBytes = 64 * 1024
+  private val SafePathIdPattern =
+    java.util.regex.Pattern.compile("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\z")
 
   val httpClient: HttpClient = HttpClient
     .newBuilder()
@@ -41,11 +43,28 @@ object BackgroundJobs {
         .flatMap { uri =>
           val scheme = Option(uri.getScheme).map(_.toLowerCase).getOrElse("")
           val host = Option(uri.getHost).filter(_.nonEmpty)
-          val userInfo = Option(uri.getUserInfo).filter(_.nonEmpty)
           if (!Set("http", "https").contains(scheme) || host.isEmpty) Left("invalid_outbound_url")
-          else if (userInfo.isDefined) Left("outbound_url_credentials_forbidden")
+          else if (uri.getRawUserInfo != null || uri.getUserInfo != null)
+            Left("outbound_url_credentials_forbidden")
+          else if (uri.getRawQuery != null || uri.getRawFragment != null)
+            Left("outbound_url_query_or_fragment_forbidden")
           else Right(uri)
         }
+  }
+
+  def validatePathSegmentId(value: String, fieldName: String = "id"): Either[String, String] = {
+    val raw = Option(value).getOrElse("")
+    if (
+      raw.isEmpty ||
+      raw == "." ||
+      raw == ".." ||
+      raw.contains("..") ||
+      raw.contains('/') ||
+      raw.contains('\\') ||
+      raw.exists(ch => ch <= 0x1f || ch == 0x7f || ch.isWhitespace) ||
+      !SafePathIdPattern.matcher(raw).matches()
+    ) Left(s"invalid_$fieldName")
+    else Right(raw)
   }
 
   def publishOutboxEvents(
@@ -335,30 +354,36 @@ object BackgroundJobs {
       config: WorkflowEngineConfig,
       workflowId: String,
       row: WorkflowTriggerRow
-  ): Either[String, (String, String)] = {
-    val secret = config.apiKey.getOrElse("")
-    validateOutboundUrl(config.url).flatMap { baseUri =>
-      val targetUri = URI.create(
-        s"${baseUri.toString.stripSuffix("/")}/api/workflows/${encodePath(workflowId)}/execute"
-      )
-      val request = HttpRequest
-        .newBuilder(targetUri)
-        .timeout(RequestTimeout)
-        .header("Content-Type", "application/json")
-        .header("X-API-Key", secret)
-        .POST(HttpRequest.BodyPublishers.ofString(triggerPayload(row)))
-        .build()
-      sendBounded(request, Seq(secret)).flatMap { case (statusCode, body) =>
-        if (statusCode / 100 == 2) {
-          extractJsonString(body, "execution_id")
-            .orElse(extractJsonString(body, "id"))
-            .toRight("workflow response missing execution_id")
-            .map(executionId => executionId -> safeJsonObjectBody(body))
-        } else if (statusCode / 100 == 3) Left("workflow redirect_not_allowed")
-        else Left(s"workflow trigger failed with $statusCode")
+  ): Either[String, (String, String)] =
+    for {
+      secret <- config.apiKey
+        .map(_.trim)
+        .filter(_.nonEmpty)
+        .toRight("workflow_engine_not_configured")
+      validWorkflowId <- validatePathSegmentId(workflowId, "workflow_id")
+      baseUri <- validateOutboundUrl(config.url)
+      result <- {
+        val targetUri = URI.create(
+          s"${baseUri.toString.stripSuffix("/")}/api/workflows/${encodePath(validWorkflowId)}/execute"
+        )
+        val request = HttpRequest
+          .newBuilder(targetUri)
+          .timeout(RequestTimeout)
+          .header("Content-Type", "application/json")
+          .header("X-API-Key", secret)
+          .POST(HttpRequest.BodyPublishers.ofString(triggerPayload(row)))
+          .build()
+        sendBounded(request, Seq(secret)).flatMap { case (statusCode, body) =>
+          if (statusCode / 100 == 2) {
+            extractJsonString(body, "execution_id")
+              .orElse(extractJsonString(body, "id"))
+              .toRight("workflow response missing execution_id")
+              .map(executionId => executionId -> safeJsonObjectBody(body))
+          } else if (statusCode / 100 == 3) Left("workflow redirect_not_allowed")
+          else Left(s"workflow trigger failed with $statusCode")
+        }
       }
-    }
-  }
+    } yield result
 
   private def pendingWorkflowStatusRows(db: Connection, tenantId: UUID): Seq[WorkflowStatusRow] = {
     val statement = db.prepareStatement(
@@ -387,32 +412,37 @@ object BackgroundJobs {
       workflowUrl: String,
       apiKey: Option[String],
       executionId: String
-  ): Either[String, (Option[String], String)] = {
-    if (workflowUrl.isBlank || apiKey.forall(_.isBlank))
-      return Left("workflow_engine_not_configured")
-    val secret = apiKey.get
-    validateOutboundUrl(workflowUrl).flatMap { baseUri =>
-      val targetUri =
-        URI.create(
-          s"${baseUri.toString.stripSuffix("/")}/api/executions/${encodePath(executionId)}"
-        )
-      val request = HttpRequest
-        .newBuilder(targetUri)
-        .timeout(RequestTimeout)
-        .header("X-API-Key", secret)
-        .GET()
-        .build()
-      sendBounded(request, Seq(secret)).flatMap { case (statusCode, body) =>
-        if (statusCode / 100 == 2) {
-          val decision = extractJsonString(body, "decision")
-            .orElse(extractJsonString(body, "status"))
-            .filter(Set("approved", "rejected").contains)
-          Right(decision -> safeJsonObjectBody(body))
-        } else if (statusCode / 100 == 3) Left("workflow redirect_not_allowed")
-        else Left(s"workflow status failed with $statusCode")
+  ): Either[String, (Option[String], String)] =
+    for {
+      secret <- apiKey
+        .map(_.trim)
+        .filter(_.nonEmpty)
+        .filter(_ => !workflowUrl.isBlank)
+        .toRight("workflow_engine_not_configured")
+      validExecutionId <- validatePathSegmentId(executionId, "execution_id")
+      baseUri <- validateOutboundUrl(workflowUrl)
+      result <- {
+        val targetUri =
+          URI.create(
+            s"${baseUri.toString.stripSuffix("/")}/api/executions/${encodePath(validExecutionId)}"
+          )
+        val request = HttpRequest
+          .newBuilder(targetUri)
+          .timeout(RequestTimeout)
+          .header("X-API-Key", secret)
+          .GET()
+          .build()
+        sendBounded(request, Seq(secret)).flatMap { case (statusCode, body) =>
+          if (statusCode / 100 == 2) {
+            val decision = extractJsonString(body, "decision")
+              .orElse(extractJsonString(body, "status"))
+              .filter(Set("approved", "rejected").contains)
+            Right(decision -> safeJsonObjectBody(body))
+          } else if (statusCode / 100 == 3) Left("workflow redirect_not_allowed")
+          else Left(s"workflow status failed with $statusCode")
+        }
       }
-    }
-  }
+    } yield result
 
   private def updateApprovalFromWorkflow(
       db: Connection,
@@ -475,8 +505,14 @@ object BackgroundJobs {
   ): Either[String, (Int, String)] =
     Try {
       val response = httpClient.send(request, JHttpResponse.BodyHandlers.ofInputStream())
-      val body = readBoundedBody(response.body())
-      (response.statusCode(), body)
+      val statusCode = response.statusCode()
+      if (statusCode / 100 == 3) {
+        val _ = Try(response.body().close())
+        (statusCode, Right(""))
+      } else {
+        val body = readBoundedBody(response.body())
+        (statusCode, body)
+      }
     }.toEither.left
       .map(err => ErrorSanitizer.sanitizeThrowable(err, secrets, "http_request_failed"))
       .flatMap {
@@ -499,17 +535,19 @@ object BackgroundJobs {
       Right(new String(out.toByteArray, StandardCharsets.UTF_8))
     } finally stream.close()
 
-  private def safeJsonObjectBody(body: String): String = {
+  def safeJsonObjectBody(body: String): String = {
     val trimmed = Option(body).map(_.trim).getOrElse("")
-    if (trimmed.startsWith("{") && trimmed.endsWith("}")) trimmed
-    else
-      SnapshotCodec.render(
-        JsonValue.obj(
-          "raw_truncated" -> JsonValue.JsString(
-            ErrorSanitizer.sanitizeMessage(trimmed, fallback = "")
+    SnapshotCodec.parseObject(trimmed) match {
+      case Right(_) => trimmed
+      case Left(_) =>
+        SnapshotCodec.render(
+          JsonValue.obj(
+            "raw_truncated" -> JsonValue.JsString(
+              ErrorSanitizer.sanitizeMessage(trimmed, fallback = "")
+            )
           )
         )
-      )
+    }
   }
 
   private def triggerPayload(row: WorkflowTriggerRow): String = {

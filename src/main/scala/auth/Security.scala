@@ -10,7 +10,7 @@ import javax.crypto.spec.{PBEKeySpec, SecretKeySpec}
 import scala.util.Try
 
 object Security {
-  private val MaxPasswordLength = 1024
+  val MaxPasswordLength = 1024
   private val random = SecureRandom()
   private val encoder = Base64.getUrlEncoder.withoutPadding()
   private val decoder = Base64.getUrlDecoder
@@ -25,6 +25,10 @@ object Security {
     sha256Hex(s"$pepper:$rawApiKey")
 
   def passwordHash(password: String): String = {
+    require(
+      password != null && password.length <= MaxPasswordLength,
+      s"Password length must not exceed $MaxPasswordLength characters"
+    )
     val salt = Array.ofDim[Byte](16)
     random.nextBytes(salt)
     val encoded = pbkdf2(password, salt)
