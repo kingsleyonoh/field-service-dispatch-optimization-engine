@@ -58,6 +58,7 @@ object CsvImportService {
     var success = 0
     var failedRows = 0
     val duplicateRows = duplicateRowErrors(kind, rows)
+    val lookupCache = preloadLookupCache(db, tenantId, kind)
 
     rows.foreach { row =>
       duplicateRows.get(row.line) match {
@@ -65,7 +66,7 @@ object CsvImportService {
           failedRows += 1
           errors ++= rowErrors.map(error => s"line ${row.line}: $error")
         case None =>
-          validateAndUpsert(db, tenantId, kind, row) match {
+          validateAndUpsert(db, tenantId, kind, row, lookupCache) match {
             case Right(outcome) =>
               success += 1
               if (outcome.reportedErrors.nonEmpty) {
@@ -81,24 +82,51 @@ object CsvImportService {
     RowImportResult(success, failedRows, errors.result())
   }
 
+  private def preloadLookupCache(
+      db: Connection,
+      tenantId: UUID,
+      kind: String
+  ): Option[ImportLookupCache] =
+    kind match {
+      case "jobs" =>
+        Some(
+          ImportLookupCache(
+            skillIdsByCode = CsvImportWrites.loadIdMap(db, tenantId, "skills", "code"),
+            technicianIdsByRef = Map.empty
+          )
+        )
+      case "technician_skills" =>
+        Some(
+          ImportLookupCache(
+            skillIdsByCode = CsvImportWrites.loadIdMap(db, tenantId, "skills", "code"),
+            technicianIdsByRef =
+              CsvImportWrites.loadIdMap(db, tenantId, "technicians", "external_ref")
+          )
+        )
+      case _ => None
+    }
+
   private def validateAndUpsert(
       db: Connection,
       tenantId: UUID,
       kind: String,
-      row: CsvRow
+      row: CsvRow,
+      lookupCache: Option[ImportLookupCache]
   ): Either[Vector[String], RowUpsertOutcome] =
     CsvImportValidation
-      .validate(db, tenantId, kind, row)
-      .flatMap(_ => upsertValidatedRow(db, tenantId, kind, row))
+      .validate(db, tenantId, kind, row, lookupCache)
+      .flatMap(_ => upsertValidatedRow(db, tenantId, kind, row, lookupCache))
 
   private def upsertValidatedRow(
       db: Connection,
       tenantId: UUID,
       kind: String,
-      row: CsvRow
+      row: CsvRow,
+      lookupCache: Option[ImportLookupCache]
   ): Either[Vector[String], RowUpsertOutcome] = {
     val draftErrors =
-      if (kind == "jobs") CsvImportValidation.jobDraftErrors(db, tenantId, row) else Vector.empty
+      if (kind == "jobs") CsvImportValidation.jobDraftErrors(db, tenantId, row, lookupCache)
+      else Vector.empty
     val persistedRow =
       if (draftErrors.isEmpty) row
       else
@@ -106,7 +134,7 @@ object CsvImportService {
           row.values ++ Map("status" -> "draft", "deferred_reason" -> draftErrors.mkString("; "))
         )
     CsvImportPersistence
-      .upsert(db, tenantId, kind, persistedRow)
+      .upsert(db, tenantId, kind, persistedRow, lookupCache)
       .map(_ => RowUpsertOutcome(draftErrors.map(error => s"$error; job persisted as draft")))
   }
 

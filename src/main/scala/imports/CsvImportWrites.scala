@@ -1,5 +1,7 @@
 package imports
 
+import app.ErrorSanitizer
+
 import java.sql.{Connection, Timestamp}
 import java.time.Instant
 import java.util.UUID
@@ -46,16 +48,17 @@ object CsvImportWrites {
   def upsertTechnicianSkill(
       db: Connection,
       tenantId: UUID,
-      row: CsvRow
+      row: CsvRow,
+      lookupCache: Option[ImportLookupCache] = None
   ): Either[Vector[String], Unit] = {
-    val technicianId = lookupId(
-      db,
-      tenantId,
-      "technicians",
-      "external_ref",
-      row.required("technician_external_ref")
-    )
-    val skillId = lookupId(db, tenantId, "skills", "code", row.required("skill_code"))
+    val techRef = row.required("technician_external_ref")
+    val skillCode = row.required("skill_code")
+    val technicianId = lookupCache
+      .map(_.technicianIdsByRef.get(techRef))
+      .getOrElse(lookupId(db, tenantId, "technicians", "external_ref", techRef))
+    val skillId = lookupCache
+      .map(_.skillIdsByCode.get(skillCode))
+      .getOrElse(lookupId(db, tenantId, "skills", "code", skillCode))
     (technicianId, skillId) match {
       case (Some(tech), Some(skill)) => insertTechnicianSkill(db, tenantId, tech, skill, row)
       case _                         => Left(Vector("referenced technician or skill was not found"))
@@ -118,6 +121,28 @@ object CsvImportWrites {
         .getOrElse(Timestamp.from(Instant.now()))
     )
 
+  def loadIdMap(
+      db: Connection,
+      tenantId: UUID,
+      table: String,
+      column: String
+  ): Map[String, UUID] = {
+    require(
+      (table == "skills" && column == "code") || (table == "technicians" && column == "external_ref"),
+      s"unsupported lookup table/column: $table.$column"
+    )
+    val statement = db.prepareStatement(s"select $column, id from $table where tenant_id = ?")
+    try {
+      statement.setObject(1, tenantId)
+      val rows = statement.executeQuery()
+      val builder = Map.newBuilder[String, UUID]
+      while (rows.next()) {
+        builder += rows.getString(1) -> rows.getObject("id", classOf[UUID])
+      }
+      builder.result()
+    } finally statement.close()
+  }
+
   def lookupId(
       db: Connection,
       tenantId: UUID,
@@ -125,6 +150,10 @@ object CsvImportWrites {
       column: String,
       value: String
   ): Option[UUID] = {
+    require(
+      (table == "skills" && column == "code") || (table == "technicians" && column == "external_ref"),
+      s"unsupported lookup table/column: $table.$column"
+    )
     val statement =
       db.prepareStatement(s"select id from $table where tenant_id = ? and $column = ?")
     try {
@@ -139,9 +168,9 @@ object CsvImportWrites {
     val statement = db.prepareStatement(sql)
     try {
       params.zipWithIndex.foreach { case (value, index) => statement.setObject(index + 1, value) }
-      statement.executeUpdate()
+      val _ = statement.executeUpdate()
       Right(())
-    } catch { case error: Exception => Left(Vector(error.getMessage)) }
+    } catch { case error: Exception => Left(Vector(ErrorSanitizer.sanitizeDbError(error))) }
     finally statement.close()
   }
 

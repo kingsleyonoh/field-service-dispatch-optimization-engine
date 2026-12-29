@@ -4,7 +4,6 @@ import akka.actor.ActorSystem
 import akka.http.scaladsl.Http
 import db.{Migrations, Pool}
 
-import java.sql.Connection
 import javax.sql.DataSource
 import scala.concurrent.ExecutionContextExecutor
 import scala.io.StdIn
@@ -16,32 +15,33 @@ object ApplicationServer {
     given executionContext: ExecutionContextExecutor = system.dispatcher
 
     val dataSource = dataSourceOrExit(config)
-    val connection = migratedConnectionOrExit(dataSource)
+    applyMigrationsOrExit(dataSource)
     val binding =
-      Http().newServerAt("0.0.0.0", config.port).bind(AppRoutes.routes(config, connection))
+      Http().newServerAt("0.0.0.0", config.port).bind(AppRoutes.routes(config, dataSource))
     binding.onComplete {
       case Success(serverBinding) => logBoundAddress(serverBinding.localAddress)
       case Failure(exception)     => failBind(exception)
     }
-    awaitDevelopmentShutdown(config, binding, connection)
+    awaitDevelopmentShutdown(config, binding)
   }
 
   private def dataSourceOrExit(config: AppConfig): DataSource =
     Pool.dataSource(config) match {
-      case Left(error) => exitWith(s"Database configuration error: $error")
+      case Left(error) =>
+        exitWith(s"Database configuration error: ${ErrorSanitizer.sanitizeMessage(error)}")
       case Right(pool) => pool
     }
 
-  private def migratedConnectionOrExit(dataSource: DataSource): Connection = {
+  private def applyMigrationsOrExit(dataSource: DataSource): Unit = {
     val connection = dataSource.getConnection
-    Migrations.applyAll(connection) match {
-      case Left(error) =>
-        connection.close()
-        exitWith(error)
-      case Right(applied) =>
-        println(s"Applied $applied database migration(s).")
-        connection
-    }
+    try {
+      Migrations.applyAll(connection) match {
+        case Left(error) =>
+          exitWith(ErrorSanitizer.sanitizeMessage(error, fallback = "Database migration failed"))
+        case Right(applied) =>
+          println(s"Applied $applied database migration(s).")
+      }
+    } finally connection.close()
   }
 
   private def logBoundAddress(address: java.net.InetSocketAddress): Unit =
@@ -50,20 +50,21 @@ object ApplicationServer {
     )
 
   private def failBind(exception: Throwable)(using system: ActorSystem): Unit = {
-    System.err.println(s"Failed to bind HTTP server: ${exception.getMessage}")
+    System.err.println(
+      s"Failed to bind HTTP server: ${ErrorSanitizer.sanitizeThrowable(exception)}"
+    )
     val _ = system.terminate()
   }
 
   private def awaitDevelopmentShutdown(
       config: AppConfig,
-      binding: scala.concurrent.Future[Http.ServerBinding],
-      connection: Connection
+      binding: scala.concurrent.Future[Http.ServerBinding]
   )(using system: ActorSystem, executionContext: ExecutionContextExecutor): Unit =
     if (config.appEnv == "development") {
       println("Press ENTER to stop the server.")
       StdIn.readLine()
       binding.flatMap(_.unbind()).onComplete { _ =>
-        connection.close()
+        Pool.closeAll()
         system.terminate()
       }
     }

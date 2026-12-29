@@ -3,10 +3,11 @@ package plans
 import akka.http.scaladsl.model.{ContentTypes, HttpEntity, HttpResponse, StatusCodes}
 import akka.http.scaladsl.server.Directives.*
 import akka.http.scaladsl.server.Route
-import api.ErrorResponses
-import app.AppConfig
+import api.{ErrorResponses, RequestGuards}
+import app.{AppConfig, BlockingExecutionContext}
 import auth.{AuthRoutes, DispatchResource, Policies, PolicyAction, SimpleJson}
 import constraints.PlanningWindow
+import db.ConnectionProvider
 import json.{JsonValue, SnapshotCodec}
 
 import java.sql.Connection
@@ -14,32 +15,53 @@ import java.time.Instant
 import java.util.UUID
 import scala.util.Try
 
-class PlanRoutes(config: AppConfig, db: Connection) {
-  private val authRoutes = AuthRoutes(config, db)
+class PlanRoutes(config: AppConfig, dbProvider: ConnectionProvider) {
+  def this(config: AppConfig, db: Connection) = this(config, ConnectionProvider.fromConnection(db))
+
+  private val authRoutes = AuthRoutes(config, dbProvider)
 
   val routes: Route = pathPrefix("api" / "plans") {
     optionalHeaderValueByName("X-API-Key") { apiKey =>
       optionalHeaderValueByName("Authorization") { authorization =>
         pathEndOrSingleSlash {
           post {
-            entity(as[String]) { body => complete(handleSolve(apiKey, authorization, body)) }
+            RequestGuards.boundedBody() { body =>
+              complete(
+                BlockingExecutionContext.withConnection(dbProvider)(db =>
+                  handleSolve(db, apiKey, authorization, body)
+                )
+              )
+            }
           } ~
-            get { complete(handleList(apiKey, authorization)) }
+            get {
+              complete(
+                BlockingExecutionContext.withConnection(dbProvider)(db =>
+                  handleList(db, apiKey, authorization)
+                )
+              )
+            }
         } ~
           path(JavaUUID) { planId =>
-            get { complete(handleDetail(apiKey, authorization, planId)) }
+            get {
+              complete(
+                BlockingExecutionContext.withConnection(dbProvider)(db =>
+                  handleDetail(db, apiKey, authorization, planId)
+                )
+              )
+            }
           }
       }
     }
-  } ~ DispatchActionRoutes(config, db, authRoutes).routes
+  } ~ DispatchActionRoutes(config, dbProvider, authRoutes).routes
 
   private def handleSolve(
+      db: Connection,
       apiKey: Option[String],
       authorization: Option[String],
       body: String
   ): HttpResponse =
     authRoutes
-      .resolve(apiKey, authorization)
+      .resolve(db, apiKey, authorization)
       .fold(
         identity,
         authenticated =>
@@ -52,17 +74,37 @@ class PlanRoutes(config: AppConfig, db: Connection) {
               message => ErrorResponses.json("INVALID_PLANNING_WINDOW", message, 400),
               window =>
                 PlanService
-                  .solve(db, authenticated, window, config.solver.timeoutSeconds, config.redisUrl)
+                  .solve(
+                    db,
+                    authenticated,
+                    window,
+                    config.solver.timeoutSeconds,
+                    config.redisUrl,
+                    config.solver.maxJobs
+                  )
                   .fold(
-                    message => ErrorResponses.json("PLAN_SOLVE_FAILED", message, 500),
+                    {
+                      case message if message.startsWith("SOLVER_JOB_LIMIT_EXCEEDED") =>
+                        ErrorResponses.json("SOLVER_JOB_LIMIT_EXCEEDED", message, 413)
+                      case _ =>
+                        ErrorResponses.json(
+                          "PLAN_SOLVE_FAILED",
+                          "Dispatch plan solve failed due to an internal error",
+                          500
+                        )
+                    },
                     response => jsonResponse(StatusCodes.Created.intValue, solveJson(response))
                   )
             )
       )
 
-  private def handleList(apiKey: Option[String], authorization: Option[String]): HttpResponse =
+  private def handleList(
+      db: Connection,
+      apiKey: Option[String],
+      authorization: Option[String]
+  ): HttpResponse =
     authRoutes
-      .resolve(apiKey, authorization)
+      .resolve(db, apiKey, authorization)
       .fold(
         identity,
         authenticated =>
@@ -73,17 +115,18 @@ class PlanRoutes(config: AppConfig, db: Connection) {
           else
             jsonResponse(
               StatusCodes.OK.intValue,
-              listPlans(UUID.fromString(authenticated.tenant.id))
+              listPlans(db, UUID.fromString(authenticated.tenant.id))
             )
       )
 
   private def handleDetail(
+      db: Connection,
       apiKey: Option[String],
       authorization: Option[String],
       planId: UUID
   ): HttpResponse =
     authRoutes
-      .resolve(apiKey, authorization)
+      .resolve(db, apiKey, authorization)
       .fold(
         identity,
         authenticated =>
@@ -91,7 +134,7 @@ class PlanRoutes(config: AppConfig, db: Connection) {
             !Policies.can(authenticated.principal.role, PolicyAction.Read, DispatchResource.Plans)
           )
             ErrorResponses.json("FORBIDDEN_PLAN_READ", "Role may not read dispatch plans", 403)
-          else detailPlan(UUID.fromString(authenticated.tenant.id), planId)
+          else detailPlan(db, UUID.fromString(authenticated.tenant.id), planId)
       )
 
   private def parseWindow(body: String): Either[String, PlanningWindow] =
@@ -126,7 +169,7 @@ class PlanRoutes(config: AppConfig, db: Connection) {
     "solver_trace" -> response.summary.solverTrace
   )
 
-  private def listPlans(tenantId: UUID): JsonValue.JsObject = {
+  private def listPlans(db: Connection, tenantId: UUID): JsonValue.JsObject = {
     val statement = db.prepareStatement(
       """select id, status, planning_window_start, planning_window_end, tenant_snapshot::text as tenant_snapshot,
         |score_summary::text as score_summary, created_at from dispatch_plans where tenant_id = ? order by created_at desc""".stripMargin
@@ -159,17 +202,23 @@ class PlanRoutes(config: AppConfig, db: Connection) {
     } finally statement.close()
   }
 
-  private def detailPlan(tenantId: UUID, planId: UUID): HttpResponse =
-    planHeader(tenantId, planId) match {
+  private def detailPlan(db: Connection, tenantId: UUID, planId: UUID): HttpResponse =
+    planHeader(db, tenantId, planId) match {
       case None => ErrorResponses.json("PLAN_NOT_FOUND", "Dispatch plan was not found", 404)
       case Some(header) =>
         jsonResponse(
           StatusCodes.OK.intValue,
-          JsonValue.JsObject(header.fields + ("assignments" -> assignmentsJson(tenantId, planId)))
+          JsonValue.JsObject(
+            header.fields + ("assignments" -> assignmentsJson(db, tenantId, planId))
+          )
         )
     }
 
-  private def planHeader(tenantId: UUID, planId: UUID): Option[JsonValue.JsObject] = {
+  private def planHeader(
+      db: Connection,
+      tenantId: UUID,
+      planId: UUID
+  ): Option[JsonValue.JsObject] = {
     val statement = db.prepareStatement(
       "select id, status, score_summary::text as score_summary, solver_trace::text as solver_trace from dispatch_plans where tenant_id = ? and id = ?"
     )
@@ -188,7 +237,7 @@ class PlanRoutes(config: AppConfig, db: Connection) {
     } finally statement.close()
   }
 
-  private def assignmentsJson(tenantId: UUID, planId: UUID): JsonValue.JsArray = {
+  private def assignmentsJson(db: Connection, tenantId: UUID, planId: UUID): JsonValue.JsArray = {
     val statement = db.prepareStatement(
       """select a.id, a.status, a.lock_version, a.explanation::text as explanation, j.external_ref as job_ref, t.external_ref as tech_ref
         |from assignments a join jobs j on j.tenant_id = a.tenant_id and j.id = a.job_id
@@ -228,5 +277,9 @@ class PlanRoutes(config: AppConfig, db: Connection) {
 }
 
 object PlanRoutes {
-  def apply(config: AppConfig, db: Connection): PlanRoutes = new PlanRoutes(config, db)
+  def apply(config: AppConfig, db: Connection): PlanRoutes =
+    new PlanRoutes(config, ConnectionProvider.fromConnection(db))
+
+  def apply(config: AppConfig, dbProvider: ConnectionProvider): PlanRoutes =
+    new PlanRoutes(config, dbProvider)
 }

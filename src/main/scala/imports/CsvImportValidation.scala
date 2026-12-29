@@ -27,13 +27,14 @@ object CsvImportValidation {
       db: Connection,
       tenantId: UUID,
       kind: String,
-      row: CsvRow
+      row: CsvRow,
+      lookupCache: Option[ImportLookupCache] = None
   ): Either[Vector[String], Unit] =
     kind match {
       case "skills"            => validateSkill(row)
       case "technicians"       => validateTechnician(row)
-      case "technician_skills" => validateTechnicianSkill(db, tenantId, row)
-      case "jobs"              => validateJob(db, tenantId, row)
+      case "technician_skills" => validateTechnicianSkill(db, tenantId, row, lookupCache)
+      case "jobs"              => validateJob(db, tenantId, row, lookupCache)
       case "travel_matrix"     => validateTravelMatrix(row)
       case unsupported         => Left(Vector(s"unsupported import kind $unsupported"))
     }
@@ -54,38 +55,54 @@ object CsvImportValidation {
   private def validateTechnicianSkill(
       db: Connection,
       tenantId: UUID,
-      row: CsvRow
+      row: CsvRow,
+      lookupCache: Option[ImportLookupCache]
   ): Either[Vector[String], Unit] = {
     val base = requireFieldErrors(row, "technician_external_ref", "skill_code", "level") ++
       enumErrors(row, "level", validLevels)
-    errorsToEither(base ++ technicianSkillReferenceErrors(db, tenantId, row))
+    errorsToEither(base ++ technicianSkillReferenceErrors(db, tenantId, row, lookupCache))
   }
 
   private def validateJob(
       db: Connection,
       tenantId: UUID,
-      row: CsvRow
+      row: CsvRow,
+      lookupCache: Option[ImportLookupCache]
   ): Either[Vector[String], Unit] = {
     val skills = row.value("required_skills").toVector.flatMap(CsvImportFormat.splitSkills)
     val blockingErrors =
       jobBaseErrors(row) ++ jobCapabilityErrors(row.value("job_type"), skills.toSet)
     val errors = blockingErrors ++
       Option
-        .when(blockingErrors.nonEmpty)(unknownJobSkillErrors(db, tenantId, row))
+        .when(blockingErrors.nonEmpty)(unknownJobSkillErrors(db, tenantId, row, lookupCache))
         .toVector
         .flatten
     errorsToEither(errors)
   }
 
-  def jobDraftErrors(db: Connection, tenantId: UUID, row: CsvRow): Vector[String] =
-    unknownJobSkillErrors(db, tenantId, row)
+  def jobDraftErrors(
+      db: Connection,
+      tenantId: UUID,
+      row: CsvRow,
+      lookupCache: Option[ImportLookupCache] = None
+  ): Vector[String] =
+    unknownJobSkillErrors(db, tenantId, row, lookupCache)
 
-  private def unknownJobSkillErrors(db: Connection, tenantId: UUID, row: CsvRow): Vector[String] =
+  private def unknownJobSkillErrors(
+      db: Connection,
+      tenantId: UUID,
+      row: CsvRow,
+      lookupCache: Option[ImportLookupCache]
+  ): Vector[String] =
     row
       .value("required_skills")
       .toVector
       .flatMap(CsvImportFormat.splitSkills)
-      .filterNot(code => CsvImportPersistence.existsBy(db, tenantId, "skills", "code", code))
+      .filterNot(code =>
+        lookupCache
+          .map(_.skillIdsByCode.contains(code))
+          .getOrElse(CsvImportPersistence.existsBy(db, tenantId, "skills", "code", code))
+      )
       .map(code => s"unknown skill $code")
 
   private def validateTravelMatrix(row: CsvRow): Either[Vector[String], Unit] = {
@@ -101,18 +118,27 @@ object CsvImportValidation {
   private def technicianSkillReferenceErrors(
       db: Connection,
       tenantId: UUID,
-      row: CsvRow
+      row: CsvRow,
+      lookupCache: Option[ImportLookupCache]
   ): Vector[String] =
     Vector(
       row
         .value("technician_external_ref")
         .filterNot(ref =>
-          CsvImportPersistence.existsBy(db, tenantId, "technicians", "external_ref", ref)
+          lookupCache
+            .map(_.technicianIdsByRef.contains(ref))
+            .getOrElse(
+              CsvImportPersistence.existsBy(db, tenantId, "technicians", "external_ref", ref)
+            )
         )
         .map(ref => s"unknown technician $ref"),
       row
         .value("skill_code")
-        .filterNot(code => CsvImportPersistence.existsBy(db, tenantId, "skills", "code", code))
+        .filterNot(code =>
+          lookupCache
+            .map(_.skillIdsByCode.contains(code))
+            .getOrElse(CsvImportPersistence.existsBy(db, tenantId, "skills", "code", code))
+        )
         .map(code => s"unknown skill $code")
     ).flatten
 

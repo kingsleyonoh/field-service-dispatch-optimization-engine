@@ -13,8 +13,10 @@ import solver.{
 object GreedyBaseline {
   def solve(model: ConstraintModel): SolverResult = {
     val orderedJobs = model.jobs.sortBy(job => (job.priority.rank, job.slaDueAt, job.id))
+    val techniciansById = model.technicians.map(technician => technician.id -> technician).toMap
     val initial = GreedyState(Vector.empty, Vector.empty, Map.empty, Map.empty)
-    val finalState = orderedJobs.foldLeft(initial)((state, job) => append(model, state, job))
+    val finalState =
+      orderedJobs.foldLeft(initial)((state, job) => append(model, techniciansById, state, job))
     val status = (finalState.assignments.nonEmpty, finalState.unscheduled.nonEmpty) match {
       case (true, true)   => SolverStatus.PartiallyFeasible
       case (true, false)  => SolverStatus.Feasible
@@ -39,8 +41,12 @@ object GreedyBaseline {
       availableAt: Map[String, java.time.Instant]
   )
 
-  private def append(model: ConstraintModel, state: GreedyState, job: ModeledJob): GreedyState = {
-    val technicians = model.technicians.map(technician => technician.id -> technician).toMap
+  private def append(
+      model: ConstraintModel,
+      technicians: Map[String, ModeledTechnician],
+      state: GreedyState,
+      job: ModeledJob
+  ): GreedyState = {
     val frozen = model.hardConstraints.frozenAssignments.get(job.id)
     val eligible = model.eligibility
       .get(job.id)

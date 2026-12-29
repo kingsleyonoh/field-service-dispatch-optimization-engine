@@ -2,59 +2,57 @@ package imports
 
 import akka.http.scaladsl.model.{ContentTypes, HttpEntity, HttpResponse, StatusCodes}
 import akka.http.scaladsl.server.Directives.*
-import akka.http.scaladsl.server.{MalformedRequestContentRejection, RejectionHandler, Route}
-import api.ErrorResponses
-import app.AppConfig
+import akka.http.scaladsl.server.Route
+import api.{ErrorResponses, RequestGuards}
+import app.{AppConfig, BlockingExecutionContext}
 import auth.{AuthRoutes, DispatchResource, Policies, PolicyAction}
+import db.ConnectionProvider
 import json.{JsonValue, SnapshotCodec}
 
 import java.sql.Connection
 import java.util.UUID
 import scala.util.Try
 
-class ImportRoutes(config: AppConfig, db: Connection) {
-  private val authRoutes = AuthRoutes(config, db)
-  private val importRejectionHandler = RejectionHandler
-    .newBuilder()
-    .handle {
-      case MalformedRequestContentRejection(message, _) if message.contains("size limit") =>
-        complete(
-          ErrorResponses.json(
-            "IMPORT_BODY_TOO_LARGE",
-            s"CSV import body exceeds maximum bytes ${config.imports.maxBodyBytes}",
-            413
-          )
-        )
-    }
-    .result()
-    .withFallback(RejectionHandler.default)
+class ImportRoutes(config: AppConfig, dbProvider: ConnectionProvider) {
+  def this(config: AppConfig, db: Connection) = this(config, ConnectionProvider.fromConnection(db))
+
+  private val authRoutes = AuthRoutes(config, dbProvider)
 
   val routes: Route = pathPrefix("api" / "imports") {
-    handleRejections(importRejectionHandler) {
-      path(Segment) { segment =>
-        post {
+    path(Segment) { segment =>
+      post {
+        optionalHeaderValueByName("X-API-Key") { apiKey =>
+          optionalHeaderValueByName("Authorization") { authorization =>
+            RequestGuards.boundedBody(
+              config.imports.maxBodyBytes.toLong,
+              code = "IMPORT_BODY_TOO_LARGE",
+              subject = "CSV import"
+            ) { body =>
+              complete(
+                BlockingExecutionContext.withConnection(dbProvider)(db =>
+                  handleImport(db, segment, apiKey, authorization, body)
+                )
+              )
+            }
+          }
+        }
+      } ~
+        get {
           optionalHeaderValueByName("X-API-Key") { apiKey =>
             optionalHeaderValueByName("Authorization") { authorization =>
-              withSizeLimit(config.imports.maxBodyBytes.toLong) {
-                entity(as[String]) { body =>
-                  complete(handleImport(segment, apiKey, authorization, body))
-                }
-              }
+              complete(
+                BlockingExecutionContext.withConnection(dbProvider)(db =>
+                  handleStatus(db, segment, apiKey, authorization)
+                )
+              )
             }
           }
-        } ~
-          get {
-            optionalHeaderValueByName("X-API-Key") { apiKey =>
-              optionalHeaderValueByName("Authorization") { authorization =>
-                complete(handleStatus(segment, apiKey, authorization))
-              }
-            }
-          }
-      }
+        }
     }
   }
 
   private def handleImport(
+      db: Connection,
       kind: String,
       apiKey: Option[String],
       authorization: Option[String],
@@ -64,7 +62,7 @@ class ImportRoutes(config: AppConfig, db: Connection) {
       ErrorResponses.json("UNKNOWN_IMPORT_KIND", s"Unsupported import kind $kind", 404)
     else
       authRoutes
-        .resolve(apiKey, authorization)
+        .resolve(db, apiKey, authorization)
         .fold(
           identity,
           authenticated =>
@@ -87,6 +85,7 @@ class ImportRoutes(config: AppConfig, db: Connection) {
       config.imports.maxRows
 
   private def handleStatus(
+      db: Connection,
       rawId: String,
       apiKey: Option[String],
       authorization: Option[String]
@@ -95,7 +94,7 @@ class ImportRoutes(config: AppConfig, db: Connection) {
       case None => ErrorResponses.json("INVALID_IMPORT_ID", "Import id must be a UUID", 400)
       case Some(batchId) =>
         authRoutes
-          .resolve(apiKey, authorization)
+          .resolve(db, apiKey, authorization)
           .fold(
             identity,
             authenticated =>
@@ -108,11 +107,11 @@ class ImportRoutes(config: AppConfig, db: Connection) {
               )
                 ErrorResponses
                   .json("FORBIDDEN_IMPORT_REPORT", "Role may not view import reports", 403)
-              else importReport(UUID.fromString(authenticated.tenant.id), batchId)
+              else importReport(db, UUID.fromString(authenticated.tenant.id), batchId)
           )
     }
 
-  private def importReport(tenantId: UUID, batchId: UUID): HttpResponse = {
+  private def importReport(db: Connection, tenantId: UUID, batchId: UUID): HttpResponse = {
     val statement = db.prepareStatement(
       """select id, kind, status, filename, row_count, success_count, error_count, error_report
         |from import_batches where tenant_id = ? and id = ?""".stripMargin
@@ -156,5 +155,9 @@ class ImportRoutes(config: AppConfig, db: Connection) {
 }
 
 object ImportRoutes {
-  def apply(config: AppConfig, db: Connection): ImportRoutes = new ImportRoutes(config, db)
+  def apply(config: AppConfig, db: Connection): ImportRoutes =
+    new ImportRoutes(config, ConnectionProvider.fromConnection(db))
+
+  def apply(config: AppConfig, dbProvider: ConnectionProvider): ImportRoutes =
+    new ImportRoutes(config, dbProvider)
 }

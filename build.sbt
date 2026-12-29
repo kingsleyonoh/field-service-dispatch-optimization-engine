@@ -42,6 +42,7 @@ lazy val root = (project in file("."))
     IntegrationTest / parallelExecution := false,
     Compile / run / fork := true,
     Compile / run / mainClass := Some("Main"),
+    assembly / mainClass := Some("Main"),
     assembly / assemblyMergeStrategy := {
       // module-info.class is emitted by several Java 9+ dependencies with incompatible contents.
       case PathList("module-info.class") => MergeStrategy.discard
@@ -49,6 +50,9 @@ lazy val root = (project in file("."))
       case PathList("META-INF", "versions", "9", "module-info.class") => MergeStrategy.discard
       // META-INF/io.netty.versions.properties is duplicated by Netty modules in Akka HTTP's graph.
       case PathList("META-INF", "io.netty.versions.properties") => MergeStrategy.first
+      // Protobuf source schemas are duplicated between ortools (protobuf-java) and akka-protobuf-v3.
+      case PathList("google", "protobuf", xs @ _*) if xs.lastOption.exists(_.endsWith(".proto")) =>
+        MergeStrategy.discard
       case path => (assembly / assemblyMergeStrategy).value(path)
     }
   )

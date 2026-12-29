@@ -3,7 +3,28 @@ package db
 import app.AppConfig
 import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
 
+import java.sql.Connection
+import javax.sql.DataSource
 import scala.collection.concurrent.TrieMap
+import scala.util.Try
+
+trait ConnectionProvider {
+  def withConnection[A](block: Connection => A): A
+}
+
+object ConnectionProvider {
+  def fromConnection(db: Connection): ConnectionProvider = new ConnectionProvider {
+    override def withConnection[A](block: Connection => A): A = block(db)
+  }
+
+  def fromDataSource(dataSource: DataSource): ConnectionProvider = new ConnectionProvider {
+    override def withConnection[A](block: Connection => A): A = {
+      val connection = dataSource.getConnection()
+      try block(connection)
+      finally { val _ = Try(connection.close()) }
+    }
+  }
+}
 
 object Pool {
   private val cachedPools = TrieMap.empty[String, HikariDataSource]

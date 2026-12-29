@@ -7,8 +7,10 @@ import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.{PBEKeySpec, SecretKeySpec}
+import scala.util.Try
 
 object Security {
+  val MaxPasswordLength = 1024
   private val random = SecureRandom()
   private val encoder = Base64.getUrlEncoder.withoutPadding()
   private val decoder = Base64.getUrlDecoder
@@ -23,6 +25,10 @@ object Security {
     sha256Hex(s"$pepper:$rawApiKey")
 
   def passwordHash(password: String): String = {
+    require(
+      password != null && password.length <= MaxPasswordLength,
+      s"Password length must not exceed $MaxPasswordLength characters"
+    )
     val salt = Array.ofDim[Byte](16)
     random.nextBytes(salt)
     val encoded = pbkdf2(password, salt)
@@ -30,17 +36,19 @@ object Security {
   }
 
   def verifyPassword(password: String, storedHash: String): Boolean =
-    storedHash.split("\\$", -1).toList match {
-      case "pbkdf2_sha256" :: iterationsRaw :: saltRaw :: hashRaw :: Nil =>
-        val iterations = iterationsRaw.toIntOption.getOrElse(0)
-        if (iterations != 120000) false
-        else {
-          val expected = decoder.decode(hashRaw)
-          val actual = pbkdf2(password, decoder.decode(saltRaw))
-          MessageDigest.isEqual(expected, actual)
-        }
-      case _ => false
-    }
+    if (password == null || password.length > MaxPasswordLength || storedHash == null) false
+    else
+      storedHash.split("\\$", -1).toList match {
+        case "pbkdf2_sha256" :: iterationsRaw :: saltRaw :: hashRaw :: Nil =>
+          val iterations = iterationsRaw.toIntOption.getOrElse(0)
+          if (iterations != 120000) false
+          else
+            (for {
+              expected <- Try(decoder.decode(hashRaw)).toOption
+              salt <- Try(decoder.decode(saltRaw)).toOption
+            } yield MessageDigest.isEqual(expected, pbkdf2(password, salt))).getOrElse(false)
+        case _ => false
+      }
 
   def issueJwt(
       tenantId: String,
@@ -74,14 +82,15 @@ object Security {
           )
         ) None
         else {
-          val json = String(decoder.decode(payload), StandardCharsets.UTF_8)
-          for {
-            tenantId <- SimpleJson.field(json, "tenant_id")
-            userId <- SimpleJson.field(json, "user_id")
-            role <- SimpleJson.field(json, "role").flatMap(TenantRole.fromString)
-            issuedAt <- SimpleJson.longField(json, "iat")
-            expiresAt <- SimpleJson.longField(json, "exp") if now.getEpochSecond < expiresAt
-          } yield JwtClaims(tenantId, userId, role, issuedAt, expiresAt)
+          Try(String(decoder.decode(payload), StandardCharsets.UTF_8)).toOption.flatMap { json =>
+            for {
+              tenantId <- SimpleJson.field(json, "tenant_id")
+              userId <- SimpleJson.field(json, "user_id")
+              role <- SimpleJson.field(json, "role").flatMap(TenantRole.fromString)
+              issuedAt <- SimpleJson.longField(json, "iat")
+              expiresAt <- SimpleJson.longField(json, "exp") if now.getEpochSecond < expiresAt
+            } yield JwtClaims(tenantId, userId, role, issuedAt, expiresAt)
+          }
         }
       case _ => None
     }

@@ -212,9 +212,33 @@ class DispatchActionRoutesIntegrationSpec
           s"/api/approvals/$approvalId/callback",
           HttpEntity(
             ContentTypes.`application/json`,
+            """{"decision":"rejected","note":"Disabled workflow engine must fail closed"}"""
+          )
+        ).withHeaders(RawHeader("X-Workflow-Engine-Token", "local-workflow-test-key")) ~>
+          routes.routes ~> check {
+            status shouldBe StatusCodes.Forbidden
+            responseAs[String] should include("WORKFLOW_ENGINE_DISABLED")
+          }
+
+        val enabledConfig = PlanRoutesIntegrationSupport
+          .planConfig(container.get.getJdbcUrl)
+          .copy(workflowEngine =
+            PlanRoutesIntegrationSupport
+              .planConfig(container.get.getJdbcUrl)
+              .workflowEngine
+              .copy(enabled = true)
+          )
+        val enabledRoutes = PlanRoutes(enabledConfig, connection.get)
+
+        Post(
+          s"/api/approvals/$approvalId/callback",
+          HttpEntity(
+            ContentTypes.`application/json`,
             """{"decision":"rejected","note":"JWT-only misuse should not decide callback"}"""
           )
-        ).withHeaders(Authorization(OAuth2BearerToken(supervisorToken))) ~> routes.routes ~> check {
+        ).withHeaders(
+          Authorization(OAuth2BearerToken(supervisorToken))
+        ) ~> enabledRoutes.routes ~> check {
           status shouldBe StatusCodes.Unauthorized
           responseAs[String] should include("WORKFLOW_CALLBACK_TOKEN_REQUIRED")
         }
@@ -226,7 +250,7 @@ class DispatchActionRoutesIntegrationSpec
             """{"decision":"rejected","note":"Workflow callback rejected unsafe overtime"}"""
           )
         ).withHeaders(RawHeader("X-Workflow-Engine-Token", "local-workflow-test-key")) ~>
-          routes.routes ~> check {
+          enabledRoutes.routes ~> check {
             val body = responseAs[String]
             status shouldBe StatusCodes.OK
             body should include("\"status\":\"rejected\"")
